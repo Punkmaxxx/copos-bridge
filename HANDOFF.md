@@ -1,0 +1,201 @@
+# CoPOS Bridge — HANDOFF
+
+Architecture, decisions, pitfalls, verification status, and next steps.
+
+## What this repo is
+
+`copos-bridge` translates between the local grocery data stores
+(`barcode-inventory` per-aisle SQLite DBs, `spoilage-tracker` expirations) and
+the CoPOS POS system's tab-delimited file interfaces:
+
+```
+ local barcode-inventory DBs            CoPOS
+ ┌────────────────────────┐   export   ┌──────────────────────────────┐
+ │ products (per aisle)   │ ─────────► │ ITMCAT.TXT  ITEMS###.TXT     │
+ │ spoilage data (future) │  mapping   │ IPTMP###.TXT                 │
+ └────────────────────────┘            └──────────────────────────────┘
+ ┌────────────────────────┐   import   ┌──────────────────────────────┐
+ │ products (fill/overwr) │ ◄───────── │ item file, movement, counts, │
+ │ target copos-import.db │   plan +   │ pricing, sale file, TLOG     │
+ └────────────────────────┘   apply    └──────────────────────────────┘
+```
+
+Everything is stdlib-only Python 3.10+; runtime data is git-ignored.
+
+## CoPOS research provenance (public sources)
+
+Formats were implemented from CoPOS's publicly published documentation and
+templates (no CoPOS source/binaries are included here):
+
+- Item Template (74 columns, preamble/header layout): `CoPOS-Item-Template-3.xlsx`
+  from https://copos.com/downloads/templates/
+- Item Category template / ITMCAT.TXT rules:
+  https://copos.com/resources/knowledge-base/importing-item-categories/
+- Item database / PLU / units / margin notes:
+  https://copos.com/resources/knowledge-base/how-to-manage-your-item-database-4-1/
+- Pricing file IPTMP###.TXT, Sale file SA######.TXT, Movement template,
+  In-Store Location file, Catalog template, CoSAT Inventory Worksheet — from
+  the same Templates page.
+- Transaction Log (TLOG) specification, May 2021:
+  https://www.copos.com/wp-content/uploads/2021/06/Sample-Transaction-Data-from-CoPOS.pdf
+  (S H 104 fields / S L 36 / R H 40 / R L 22; `txMMDDYY.txt`).
+- Manual (6.1.3 export count `INYYYYMM.TXT` naming, 6.8 export items, 10.6
+  file import/export, generic exports):
+  https://www.copos.com/wp-content/uploads/2014/06/CoPOS-Manual-Draft.pdf
+- CoPOS package `COA.LZH` (public download, 4.3, Dec 2026) was fetched to
+  `/tmp/copos-research` **for format research only**. It is a proprietary
+  DataTree/MUMPS runtime (`COOPGLB.DAT`, `COOPRTN.DAT`, `COOPOBI.DAT`,
+  `COOPHDQ.DAT`). It is not redistributed and is not needed to run anything
+  here. A full faithful clone of that runtime is not practical/appropriate;
+  the companion `copos-sim` repo is a clean-room test double of the documented
+  file behaviour.
+
+## Module map
+
+| Module | Responsibility |
+| --- | --- |
+| `copos_formats.py` | Constants: 74 item columns, 5 category cols, 7 pricing cols, 9 sale-file cols, 18 movement cols, location cols, count aliases, catalog cols; TLOG field names (104/36/40/22) and layouts; tolerant TSV reader (preamble/header/positional), TSV writer, TLOG parser/writer; `detect_kind()` filename+content sniffing |
+| `normalize.py` | `canonical_code`, `split_pack_suffix`, `gtin_check_digit/valid/make_gtin`, `display_upc`, `parse_number`, `parse_yn/yn`, `parse_date_iso/format_date_us`, `clean_text`, `brand_code`, `receipt_description`, `category_code_for`, `category_description`, `guess_random_weight`, `clean_size`, `split_keywords` |
+| `store.py` | `BridgeStore` SQLite staging: schema (`copos_items`, `copos_categories`, `sales`, `sale_lines`, `sale_sheet`, `movement`, `counts`, `links`, `audit_log`, `meta`), idempotent upserts (blank import cells never clobber existing values; duplicate item_code updates in place), TLOG document replace, sales summary |
+| `translator.py` | `load_local_catalog`, `MappingConfig`, `dedupe_catalog`, `build_export_rows`, `export_files`, `parse_copos_items_file`, `build_import_plan`, `apply_import_plan`, per-kind importers, `compare_counts`, `apply_counts`, `IMPORT_HANDLERS`, `import_any_file`, default path helpers |
+| `bridge_app.py` | Tkinter GUI (two tabs + activity log), thin over translator |
+| `copos_bridge_cli.py` | Argparse CLI |
+| `samples/` | Synthetic files generated using the codecs (not copied from CoPOS templates) |
+| `test_copos_bridge.py` | 22 offline tests incl. GUI smoke |
+| `test_integration_copos_sim.py` | Cross-repo round trip with `../copos-sim` |
+
+### Design decisions worth remembering
+
+1. **One canonical key space** (`normalize.canonical_code`): GTIN-14 zero-pad,
+   `PLU:n`, `RAW:...`. Matching across dirty 12/13-digit variants and PLUs
+   happens on this key. Vendor pack suffixes (`UPC-2`) split into base+pack
+   hint before canonicalisation.
+2. **Fill-empty by default, conflicts never silently overwrite.** `_plan_matched`
+   produces `fill` (local empty) and `conflicts` (both differ). `apply_import_plan`
+   applies fill; overwrite only when `overwrite=True`. Brand codes fill an
+   empty brand only and never conflict with a local brand name. Price is a
+   single logical field (`price`) expanded to `lowest_price`/`highest_price` on
+   apply.
+3. **QOH semantics**: `qty_on_hand` in parsed CoPOS rows is `None` when the
+   source cell is blank (so a re-import can't zero stock) and `float` when
+   supplied (explicit 0 stays 0). Staging inserts coalesce None→0.0; matched
+   updates touch quantity only under `overwrite_qty`.
+4. **Links for every matched/new entry**, including skipped unchanged rows —
+   `apply_import_plan` upserts a `links` row for matched entries before any
+   no-field-change skip. (Fixed during testing: previously skipped rows left
+   no link.)
+5. **Conflict summary counts are plan-wide**, not only rows that changed
+   (fixed during testing).
+6. **Backups via SQLite online backup API** (`_backup_db_files`) into
+   `<barcode-dir>/backups/copos-bridge-<timestamp>/`; every apply creates a
+   backup dir even when all changes are skipped (cheap; consistent WAL).
+7. **Staging upserts preserve previous values for blank cells** (template
+   imports commonly carry only a subset of columns) and coerce the two NOT NULL
+   key columns to `''` (fixes IntegrityError when a pricing/movement patch
+   arrives without alt canonical key).
+8. **TLOG re-import replaces each transaction** keyed by
+   `(txn_type, txn_date, txn_no, register_no)` and lines by
+   `(txn_type, txn_date, txn_no, register_no, line_no)` — idempotent.
+9. **Detection**: item template also contains a "Sale Unit Price" column, so
+   `detect_kind` checks item-template headers (Item Category Code / Department
+   #) before sale-file headers. Fixed in both repos' codecs (they each carry a
+   copy for independence).
+10. **GUI**: Tkinter style "clam", light macOS-ish palette; mapping table
+    double-click opens `open_mapping_dialog(category)`; programmatic
+    `set_mapping_entry` drives the same save path; static testable methods
+    `reload_export_preview`, `generate_export`, `add_import_files`,
+    `preview_import`, `apply_import` avoid dialogs. Import preview uses files
+    selected for items; non-item files are imported into staging and logged.
+11. **Target database**: default `mapping.data.target_label` / GUI combobox
+    (existing labels + `copos-import`). `apply_import_plan` creates the target
+    DB lazily only when new items are actually added; an existing target row
+    is filled-empty only, never overwritten.
+
+### GUI screenshot checks (Xvfb, 1400×900)
+
+- Bridge: initial layout had clipped header store label / category-code header
+  ("≤" glyph width), crowded preview columns, long summary line overflow.
+  Fixed by shortening header subtitle, widening mapping code column to 135px,
+  widening import preview columns/action to 240px, setting summary
+  `wraplength=1140`, re-labelling "CoPOS code (max 8)". Re-verify after any
+  layout change via `/tmp` screenshot recipe (ffmpeg x11grab crop to
+  `winfo_rootx/rooty/width/height`).
+- Sim: dark CRT theme verified — main menu, register, items table readable,
+  no clipping (the "X" in the center of captures is the X11 mouse cursor, not
+  a widget).
+
+## Verification status
+
+- `python3 -m unittest test_copos_bridge -v` — 22 tests, pass
+  (`xvfb-run` for GUI smoke; headless skips just that test).
+- `python3 -m unittest test_integration_copos_sim -v` — 1 test, pass with
+  sibling `../copos-sim`.
+- Real local catalog checked with
+  `copos_bridge_cli.py export --out /tmp/cb-out` against
+  `../barcode-inventory/databases` (1200 rows → 1197 items after merging 3
+  duplicate GTINs, 38 categories, 162 priced rows) without modifying local
+  DBs (only read-only connections for load; output to `/tmp`).
+- Sim suite: `python3 -m unittest test_copos_sim -v` — 22 tests, pass under
+  Xvfb.
+
+## Operational pitfalls
+
+- **Run with barcode-inventory/desktop apps closed** before applying imports
+  or counts; they hold WAL connections. The SQLite backup API handles WAL
+  consistency for backups, but writing while the app is open risks app-level
+  cache/outbox divergence.
+- **The bridge does not create cloud-sync outbox ops.** Local edits are made
+  directly in the SQLite DBs; the barcode-inventory desktop app picks them up
+  in its normal next Sync Data/cloud refresh (or Live Mode conflict handling).
+  For live multi-user shifts, prefer importing during off-hours or sync from
+  the desktop afterwards.
+- **CoPOS compatibility is spec-based.** Before a large import, test with a
+  small file on real CoPOS or on the simulator. Item template column count and
+  order are strict (74); category file limits (code 8, description 30, margin
+  5) are enforced by CoPOS and truncated/warned here.
+- **`order.json` label handling**: labels come from DB filenames
+  (`chips.db` → "Chips") and saved order when present; the bridge mirrors
+  barcode-inventory's slug/display label behaviour.
+- **Do not commit runtime artifacts**: `copos-bridge.db*`, `copos-mapping.json`
+  (may contain store-specific codes), `copos-out/`, `__pycache__/`. Only
+  `copos-mapping.example.json` and `samples/` are tracked.
+- **`samples/` is generated**, not copied from CoPOS templates. Regenerate via
+  a short script using `copos_formats.write_table_file` if formats change.
+
+## How to test with real CoPOS exports
+
+1. From CoPOS: option 4.1 export list (text/Excel), 4.2 category export, 6.8
+   export items, 6.1.3 export count, 10.6.2 item/member exports, or the
+   transaction log via FTP (ask CoPOS support).
+2. `python3 copos_bridge_cli.py classify <files>` — confirm detection.
+3. `python3 copos_bridge_cli.py import-items <files>` — inspect preview
+   (matched/new/conflicts) before `--apply`.
+4. Copy a few real DBs to a scratch folder (`--barcode-dir /tmp/scratch-db`)
+   and apply there first; compare `databases/backups/...` with originals.
+5. For TLOG: `import-tlog txMMDDYY.txt` then `report` — sanity-check gross,
+   tax, net, top items, unmatched codes. If field alignment is off, inspect
+   `fmt.parse_tlog_text` raw index mapping (the spec is 1-based field numbers →
+   list index order; `TLOG_SALE_HEADER` etc.).
+
+## Roadmap / next steps
+
+- **Spoilage → CoPOS**: map `spoilage.db` expirations to CoPOS `Default #
+  Expiration Days` / sale flags; expiry-report annotations on items; probably
+  needs CoPOS template support confirmation.
+- **Catalog template (`SKU, Brand, Description, Pack, Size, UPC..., MSRP`)
+  import**: parser exists (`fmt.parse_catalog_text`, sample fixture in tests);
+  add a translator importer to enrich local brand/size/price and handle
+  `UPC-2` pack multipliers.
+- **Member file import/export** (Membership Template) if membership joins
+  become relevant.
+- **Vendor/cost-aware pricing**: barcode-inventory has no cost field; mapping
+  derives cost from margin. If invoice cost data is captured later, populate
+  `unit_cost`/`case_cost` directly and export case fields.
+- **Sale file export** from spoilage red-flag suggestions (CoPOS `SA######.TXT`)
+  and direct `IPTMP###.TXT` price updates from local price edits.
+- **Optional web UI** on Cloudflare/D1 if the portable workflow needs it (no
+  cloud dependency today).
+- **Better count reconciliation**: CoPOS count export column layout varies by
+  version; add aliases from real store samples.
+- **Watch CoPOS export format versions** (template v4.2+; current CoPOS 4.4
+  released Dec 2026) — re-check Templates page for column additions.

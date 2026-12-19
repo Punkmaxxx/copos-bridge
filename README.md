@@ -1,0 +1,321 @@
+# CoPOS Bridge
+
+A reciprocity toolkit between the product data you collect in
+[barcode-inventory](https://github.com/Punkmaxxx/barcode-inventory) /
+[spoilage-tracker](https://github.com/Punkmaxxx/spoilage-tracker) and the
+CoPOS point-of-sale system used at the store. (Product catalog conversion is
+implemented now; mapping spoilage expiration lots onto CoPOS is on the roadmap
+— CoPOS items only carry a `Default # Expiration Days` field.)
+
+Two directions, one app:
+
+- **Export → CoPOS**: turn your local per-aisle SQLite product databases into
+  CoPOS import files — `ITMCAT.TXT` (item categories), `ITEMS###.TXT`
+  (74-column item template), `IPTMP###.TXT` (price change file).
+- **Import ← CoPOS**: read the "dirty" CoPOS data you can get out of the POS
+  (generic item exports, category/pricing/sale-file/movement/count files and
+  the `txMMDDYY.txt` transaction log), normalise it (UPC variants, PLUs,
+  pack suffixes, spreadsheet money/dates/Y-N flags), match it against your
+  local products, preview a change plan, and apply it to your SQLite databases
+  with automatic backups.
+
+Built with the same stdlib-only, local-first, macOS-ish Tkinter style as its
+sibling apps. Desktop GUI (`bridge_app.py`) and terminal CLI
+(`copos_bridge_cli.py`) share one translation core (`translator.py`).
+
+> CoPOS is proprietary POS software (copos.com). This project is an
+> independent, clean-room implementation of the *published* CoPOS file layouts.
+> It contains no CoPOS code/binaries and is not affiliated with CoPOS. See
+> `HANDOFF.md` for the format references used.
+
+## Features
+
+- **CoPOS item template conversion (74 columns)** — maps local products onto
+  `UPC/PLU, Description, Department #, Item Category Code, Brand Code, Vendor
+  Code, Unit Cost, Margin, Unit SRP, Pack Size, Item Units, Food/Random-Weight/
+  Taxable/etc flags, receipt description, keywords, QOH, date added, …`.
+- **Automatic category mapping** — every local category gets a unique
+  `≤ 8`-character CoPOS code, a `≤ 30`-character description, a department,
+  random-weight flag (Produce/Bulk/Deli/… by default) and default margin.
+  Editable in the GUI mapping table (double-click) or in
+  `copos-mapping.json`; edits persist and flow into every export/import.
+- **Sane price math** — `Unit SRP` from your local price; `Unit Cost` derived
+  from the mapping's margin (`SRP × (1 − margin)`); margin/RSP left blank when
+  a product has no price so CoPOS doesn't calculate nonsense.
+- **Dirty-data normalisation**:
+  - GTIN canonical keys (`012000161001`, `0012000161001`, `00012000161001`
+    all match as one product), check-digit validation warnings.
+  - Vendor pack suffixes (`0005844977198-2` → base UPC + pack hint).
+  - PLUs (`.1001`, `1001`, `plu 1001`), alt codes, free-form local codes.
+  - `$1,234.50`, `(2.50)`, `33%`, blanks; `Y/N/yes/1`; US + ISO dates.
+- **Duplicate handling** — the same GTIN in multiple aisle databases is
+  merged for export (preferring the row with stock > 0) and every duplicate is
+  recorded in the preview/manifest. Duplicate CoPOS item codes (12/13-digit
+  variants) collapse to one plan entry with the extras listed.
+- **Import preview & safe apply** — every import is previewed as
+  `matched / new / conflict` rows (title, brand, category, size, price);
+  applying requires a backup (taken automatically into
+  `databases/backups/copos-bridge-<timestamp>/`). Default merge only **fills
+  empty local fields** and never touches quantities; explicit options
+  (`--overwrite`, `--overwrite-qty`) replace differing fields / apply CoPOS
+  QOH. New CoPOS items are created in a target labeled database (default
+  `copos-import.db`; never silently overwrites an existing target row).
+- **All the other CoPOS files**:
+  - `ITMCAT.TXT` categories → staged store.
+  - `IPTMP###.TXT` price-change file → patches staged item cost/SRP/qty-case.
+  - `SA######.TXT` sale file → staged sale price/cost/start/end.
+  - 18-column **movement report** → staged plus `$Sales last 6 months` /
+    last-sold patched onto items.
+  - `INYYYYMM.TXT` **inventory counts** (and CoSAT worksheet layout) →
+    compare against local QOH (variances/unknowns) and optionally apply.
+  - `txMMDDYY.txt` **transaction log (TLOG)** — full 104-field sale header,
+    36-field sale line, 40-field return header, 22-field return line spec →
+    stored in the staging DB for sales totals, top items, unmatched codes, and
+    net-of-returns velocity.
+- **Staging store + audit trail** — `copos-bridge.db` (git-ignored) keeps
+  imported CoPOS items/categories/sales/lines/movement/counts, canonical
+  links to your local rows, and an `audit_log`. Re-imports are idempotent.
+- **GUI + CLI** — Tkinter desktop app with export preview, editable category
+  mapping, generated-file summary and an import preview table; matching CLI
+  commands for scripts/cron.
+
+## Requirements
+
+- Python 3.10+ (3.14 tested) — **stdlib only** (`tkinter`, `sqlite3`, `json`,
+  `csv`-free tab codecs). No pip installs.
+- Your sibling `barcode-inventory/databases/` folder (auto-discovered next to
+  this repo: `../barcode-inventory/databases`), or pass `--barcode-dir`.
+- Optional: the clean-room [copos-sim](../copos-sim) repo to test the whole
+  loop end to end without touching real CoPOS.
+
+## Quick start
+
+```bash
+# place repos side by side
+#   sandbox/barcode-inventory/   sandbox/spoilage-tracker/
+#   sandbox/copos-bridge/        sandbox/copos-sim/
+cd copos-bridge
+
+# GUI (desktop)
+python3 bridge_app.py
+
+# status of local catalog + staging store
+python3 copos_bridge_cli.py status
+
+# build CoPOS files from ../barcode-inventory/databases
+python3 copos_bridge_cli.py export --out ./copos-out
+
+# preview a CoPOS item import (no writes)
+python3 copos_bridge_cli.py import-items ITEMS001.TXT ITMCAT.TXT
+
+# preview + apply (backup taken first)
+python3 copos_bridge_cli.py import-items ITEMS001.TXT --apply --target-label copos-import
+
+# TLOG summary; counts comparison; apply counts
+python3 copos_bridge_cli.py import-tlog tx121926.txt
+python3 copos_bridge_cli.py import-counts IN202612.TXT
+python3 copos_bridge_cli.py counts --apply
+```
+
+### Desktop GUI
+
+`python3 bridge_app.py` opens two tabs:
+
+- **Export → CoPOS**: set the databases folder + mapping file, see the
+  category mapping and converted item preview, double-click a mapping row to
+  edit code/description/department/random-weight/margin, then **Generate
+  CoPOS files…** writes `ITMCAT.TXT`, `ITEMS###.TXT`, `IPTMP###.TXT` and a
+  `manifest.json` with warnings/notes and duplicate GTINs.
+- **Import ← CoPOS**: add one or more files (auto-detected by name/content),
+  choose a target database label for new items, **Preview import** → table of
+  matched/new/conflict rows with our vs CoPOS titles, prices, categories and
+  planned action, then **Apply import** (backup + merge). The activity log at
+  the bottom summarises every step.
+
+### CLI reference
+
+| Command | Purpose |
+| --- | --- |
+| `status` | Show local DBs/product/category counts + staging store counts |
+| `export [--out DIR] [--prefix 001] [--barcode-dir DIR] [--mapping FILE]` | Write `ITMCAT.TXT`, `ITEMS###.TXT`, `IPTMP###.TXT`, `manifest.json` |
+| `classify FILE...` | Detect each file's CoPOS kind (items/categories/pricing/sale_file/movement/tlog/counts/location/catalog) |
+| `import-items FILE... [--apply] [--target-label LABEL] [--overwrite] [--overwrite-qty] [--no-new]` | Import item/category/pricing/sale/movement/count/TLOG files into the staging store, build a merge plan, optionally apply |
+| `import-tlog FILE...` | Import `txMMDDYY.txt` transaction logs; totals, top items, unmatched codes |
+| `import-counts FILE... [--month YYYY-MM] [--apply]` | Import `INYYYYMM.TXT`, compare with local QOH, optionally set matched local quantities |
+| `counts [--month YYYY-MM] [--apply]` | Re-compare imported counts with local catalog |
+| `import-file FILE... [--kind KIND]` | Import any non-item CoPOS file into staging |
+| `report` | Sales/returns/net/tax/gross-profit summary + top items from TLOG imports |
+| `mapping [--dry-run]` | Add auto-mapped categories for all local categories and save the mapping |
+
+Global flags: `--store PATH` (staging SQLite, default `./copos-bridge.db`),
+`--barcode-dir`, `--mapping`, `--json`, `--verbose`.
+Run any subcommand with `--help` for details.
+
+### GUI vs CLI: what writes what
+
+| Action | Writes to |
+| --- | --- |
+| `export` / GUI Generate | `out_dir/ITMCAT.TXT`, `ITEMS###.TXT`, `IPTMP###.TXT`, `manifest.json`; saves `copos-mapping.json` |
+| any `import-*` without `--apply` | staging store only (`copos-bridge.db`) |
+| `import-items --apply` / GUI Apply | matched local `databases/*.db` (fill-empty by default), new rows in `databases/<target>.db`, automatic backups, `links`/`audit_log` in staging store |
+| `counts --apply` | matched local rows' `quantity_on_hand` = counted value, automatic backups |
+
+## File layouts supported
+
+| File | Layout | Direction | Notes |
+| --- | --- | --- | --- |
+| `ITEMS###.TXT` | CoPOS Item Template, 74 columns | both | tolerant of template preamble rows, header row, or headerless positional rows; writer emits 3 preamble rows + header + rows |
+| `ITMCAT.TXT` | Category Code, Description, Food Item, Random Weight, Default Margin | both | max 8 / 30 / 5 chars enforced on export |
+| `IPTMP###.TXT` | UPC/PLU, Description, Unit Cost, Unit SRP, Qty/Case, Case Cost, Case Retail | both | price-change patch for staged items |
+| `SA######.TXT` | UPC/PLU, Vendor SKU, Description, Qty/Case, Start, End, Sale Cost, CS/EA, Sale Price | import | patches staged sale fields |
+| Movement report | 18 columns from CoPOS 6.8 / Item Movement template | import | stages sales velocity, patches `$Sales last 6 months` |
+| `INYYYYMM.TXT` | header-detected count export; CoSAT worksheet fallback (`Item Code, Quantity, Break Pack, Description, Brand, Location`) | import | CoPOS doesn't publish a fixed column list; reader maps common header aliases |
+| `txMMDDYY.txt` | S H (104 fields), S L (36), R H (40), R L (22) — May 2021 TLOG spec | import | parsed into sales + sale_lines; idempotent per document |
+| Location file | Location Code, Description, Linear Feet | import | stored in `meta` as `location:<code>` |
+| `ITEMS` template / `ITMCAT` / `IPTMP` / `INYYYYMM` / `TLOG` | — | export | written by `export` (items/categories/pricing only); other files are generated by the simulator or real CoPOS |
+
+`samples/` contains synthetic example files in every supported layout; they
+are generated by this repo's own codecs (no CoPOS-proprietary content).
+
+## Mapping & conversion rules
+
+### Local → CoPOS items
+
+| CoPOS column | Source |
+| --- | --- |
+| `UPC/PLU` | local `upc` (pack suffix / whitespace stripped) |
+| `Description` | `title` → `description` → `brand` → `upc` |
+| `Department #` | mapping `categories[category].department` → `default_department` |
+| `Item Category Code` | mapping category code (unique ≤ 8 chars, auto-generated if missing) |
+| `Brand Code` | `brand_codes[brand]` → derived A–Z0–9 code ≤ 6 chars (`Late July` → `LATEJU`) |
+| `Vendor Code` | `default_vendor` (default `UNFI`, override in mapping) |
+| `Unit SRP` | local `price`: first positive of `lowest_price`, else `highest_price` |
+| `Unit Cost` / `Margin` | `SRP × (1 − margin/100)` and mapping margin (default 33); both blank if no price |
+| `Pack Size` | local `size` (trimmed to 20 chars) |
+| `Item Units` | `LBS` when category is random-weight, else `EA` |
+| flags | mapping defaults (`food Y`, `ebt Y`, `discountable Y`, `taxable N`, `shelf tags Y`); `random_weight` per category |
+| `Desc for Receipt` | uppercase, ≤ 30 chars |
+| `Keyword` ×7 | tokens from brand/category/description (distinct, ≤ 7) |
+| `Inventory QOH` | local `quantity_on_hand` (clamped at 0) |
+| `Date Added` | local `created_at` as `MM/DD/YYYY` |
+| `Active` | `Y` |
+| sale/member/case/cost/expiry columns | blank (set `default_expiry_days` in mapping if wanted) |
+
+Categories used by exported products become rows in `ITMCAT.TXT`
+(code, description ≤ 30, food, random weight, margin). Only products with a
+price produce `IPTMP###.TXT` rows. Every skipped duplicate, invalid check
+digit, missing price, long description, or truncated category becomes a
+`warnings`/`notes` entry in the manifest and GUI/CLI output.
+
+### CoPOS → local merge plan
+
+Matching order for each CoPOS item: exact canonical GTIN → CoPOS `Alternate
+Item Code` (canonicalised) → exact code string (PLUs/free-form). Pack suffixes
+are stripped before canonicalisation. If several local rows match (same GTIN
+in multiple aisle DBs), the row with stock > 0 wins and the other matches are
+listed on the entry.
+
+For matched rows the plan computes:
+
+- **fill** — local field is empty/None and CoPOS supplies a value: `title`,
+  `brand`, `category` (via reverse mapping or CoPOS category description),
+  `size`, `price` (both `lowest_price` and `highest_price`). Brand codes only
+  fill an empty local brand; they never overwrite a local brand name.
+- **conflicts** — local and CoPOS both present but different: `title`,
+  `category`, `size`, `price`. Conflicts are **not** applied unless
+  `--overwrite` is passed.
+- **new** — no local match: row created in `<target-label>.db` with
+  `upc, title, brand (brand code), category, size, lowest/highest price,
+  quantity_on_hand (if positive), lookup_status, lookup_sources='copos'`.
+- **quantities** — never changed on matched rows unless `--overwrite-qty`.
+- **duplicate CoPOS codes** — same canonical GTIN appearing under multiple
+  item codes: one entry (prefer active/described/priced/latest internal id),
+  extras listed as `duplicates_copos`.
+
+### Canonical code rules (`normalize.py`)
+
+- 8–14 digit codes → zero-padded 14-digit GTIN (`012000161001` ≡
+  `0012000161001` ≡ `00012000161001`); check-digit verified (invalid codes are
+  warned about, still exported/imported).
+- 1–7 digit numeric / `.PLU` / `plu 1001` → `PLU:<digits without leading zeros>`.
+- Other values → `RAW:<UPPERCASED trimmed>`.
+- `0005844977198-2` → base `0005844977198` + pack hint `2`.
+
+## Staging store (`copos-bridge.db`)
+
+Tables: `copos_items`, `copos_categories`, `sales`, `sale_lines`,
+`sale_sheet`, `movement`, `counts`, `links`, `audit_log`, `meta`
+(see `store.py`). Runtime files are git-ignored: `copos-bridge.db*`,
+`copos-mapping.json`, `copos-out/`, `__pycache__/`.
+
+## Safety & operational notes
+
+- **Backups first**: every apply (import plan or counts) writes a consistent
+  SQLite backup of every touched database into
+  `<barcode-dir>/backups/copos-bridge-<YYYYMMDD-HHMMSS>/` before opening a
+  write transaction.
+- Run the bridge while the desktop `barcode-inventory` / `spoilage-tracker`
+  apps are **closed** (they keep SQLite WAL files open). Backups use the
+  SQLite online backup API, so they are consistent even with WAL present.
+- Local edits stamp `updated_at` and `updated_by='copos-bridge'`. The bridge
+  does not inject cloud-sync outbox ops; your next desktop Sync Data / cloud
+  refresh handles distribution.
+- New-item inserts target a labeled database under `databases/` using the same
+  `products` + `pending_lookups` schema as barcode-inventory, so the scanner
+  app and web app see them normally.
+- Secrets/credentials: none required. The translation uses only local files.
+
+## Project structure
+
+| File | Purpose |
+| --- | --- |
+| `copos_formats.py` | Tab-delimited codecs for all CoPOS layouts + TLOG field names/parser/writer + file-kind detection |
+| `normalize.py` | GTIN/PLU/pack canonicalisation, check digits, money/date/Y-N coercion, text/category/brand helpers |
+| `store.py` | Staging SQLite store (`BridgeStore`): items, categories, sales/lines, movement, counts, sale sheet, links, audit |
+| `translator.py` | Core logic: local catalog loader, mapping config, export row/ file builder, import parsing, merge plan, apply with backups, counts compare/apply, TLOG/movement/pricing/sale-file imports |
+| `bridge_app.py` | Tkinter GUI: Export → CoPOS preview/mapping editor/generate; Import ← CoPOS file picker/preview/apply; activity log |
+| `copos_bridge_cli.py` | Argparse CLI over the same translator |
+| `copos-mapping.example.json` | Template for the git-ignored `copos-mapping.json` |
+| `samples/` | Synthetic example CoPOS files in every supported layout |
+| `test_copos_bridge.py` | 22 offline tests: normalisation, codecs, store, export, mapping, import plan/apply/overwrite, counts, TLOG, CLI, GUI smoke |
+| `test_integration_copos_sim.py` | Round-trip integration against sibling `../copos-sim` (skipped if absent) |
+| `copos-bridge.db`, `copos-mapping.json`, `copos-out/` | Runtime files (git-ignored) |
+
+## Tests
+
+```bash
+python3 -m unittest test_copos_bridge -v          # 22 tests (GUI skipped without display)
+xvfb-run -a python3 -m unittest test_copos_bridge -v   # includes GUI smoke
+python3 -m unittest test_integration_copos_sim -v      # needs ../copos-sim sibling
+```
+
+Both suites are run with `-W error::ResourceWarning` in development.
+
+## Companion simulator
+
+`../copos-sim` is a clean-room, CoPOS-compatible simulator (retro green-screen
+GUI + CLI + SQLite) implementing the documented import/export files and TLOG,
+seeded with deliberately dirty demo data. Use it to test conversions without
+risking real store data. See the integration test for the full loop.
+
+## Known limits / notes
+
+- CoPOS's own importer behaviours are approximated from published docs and
+  templates; always **test files on a CoPOS test/staging dataset first** (and
+  contact CoPOS support before bulk template imports — the docs recommend
+  that too).
+- The inventory count export (`INYYYYMM.TXT`) has no published fixed column
+  list; the reader detects common headers and falls back to the CoSAT
+  worksheet order. If your CoPOS version emits different columns, send a sample
+  and add aliases in `copos_formats.py`.
+- The item file reader assumes the 74-column CoPOS Item Template order when
+  no header row is present.
+- TLOG support is read-only (import); the bridge does not write TLOG files
+  (the simulator does, for testing).
+- Spoilage expiry lots are not converted to CoPOS yet (CoPOS items only have
+  `Default # Expiration Days`; mapping supports setting it). Roadmap:
+  spoilage-aware exports, member file, vendor/catalog enrichment.
+- No license file is included. All rights reserved by the author unless a
+  license is added.
+
+See `HANDOFF.md` for architecture, research sources, pitfalls, and next steps.

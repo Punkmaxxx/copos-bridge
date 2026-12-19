@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+*.db
+*.db-wal
+*.db-shm
+copos-mapping.json
+copos-out/
+manifest.json
+samples/*.tmp
+.DS_Store
