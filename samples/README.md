@@ -4,6 +4,12 @@ These files are synthetic examples in each CoPOS layout this repo supports.
 They were generated with `copos-bridge`'s own codecs (`copos_formats.py`) from
 fake products — no CoPOS template files or store data are redistributed.
 
+## Features at a glance
+
+- **Synthetic only** — every file is generated from fake products; safe to import into a scratch/staging DB.
+- **All supported bridge layouts** — categories, 74-column items, pricing, sale file, inventory counts, movement report, locations and TLOG.
+- **Quick testing recipes** — `classify`, staging imports into `copos-bridge`, and feeding ITEMS/ITMCAT/IPTMP into the simulator are listed below.
+
 | File | Kind | Layout |
 | --- | --- | --- |
 | `ITMCAT-example.txt` | categories | Category Code, Description, Food Item, Random Weight, Default Margin |

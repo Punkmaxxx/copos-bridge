@@ -30,6 +30,17 @@ sibling apps. Desktop GUI (`bridge_app.py`) and terminal CLI
 
 ## Features
 
+- **Export → CoPOS files** — `ITMCAT.TXT`, 74-column `ITEMS###.TXT`, `IPTMP###.TXT` and manifest with warnings/duplicates.
+- **Import ← CoPOS files** — item exports, categories, pricing, sale files, movement reports, inventory counts and TLOG, normalised and matched to local products.
+- **Safe preview/apply workflow** — matched/new/conflict plan, fill-empty defaults, explicit overwrite flags, automatic SQLite backups and audit trail.
+- **Field/heading-only imports** — select local fields or exact CoPOS headings (e.g. `--fields "Unit SRP"` or `Prices only`) without touching other columns.
+- **Current barcode-inventory schema support** — reads vendor/srp/cost/shelf+back schema with legacy manufacturer/lowest/highest fallback; exports Unit SRP from SRP and Unit Cost from local Cost when present.
+- **Duplicate handling and category mapping** — merges duplicate GTINs across aisle DBs and keeps editable CoPOS category codes/departments/margins.
+- **GUI and CLI** — shared `translator.py` core with Tkinter desktop app and scriptable command line.
+- **Companion simulator tested loop** — cross-repo round-trip tests with clean-room `copos-sim`.
+
+## Detailed features
+
 - **CoPOS item template conversion (74 columns)** — maps local products onto
   `UPC/PLU, Description, Department #, Item Category Code, Brand Code, Vendor
   Code, Unit Cost, Margin, Unit SRP, Pack Size, Item Units, Food/Random-Weight/
@@ -39,9 +50,12 @@ sibling apps. Desktop GUI (`bridge_app.py`) and terminal CLI
   random-weight flag (Produce/Bulk/Deli/… by default) and default margin.
   Editable in the GUI mapping table (double-click) or in
   `copos-mapping.json`; edits persist and flow into every export/import.
-- **Sane price math** — `Unit SRP` from your local price; `Unit Cost` derived
-  from the mapping's margin (`SRP × (1 − margin)`); margin/RSP left blank when
-  a product has no price so CoPOS doesn't calculate nonsense.
+- **Sane price math + schema compatibility** — reads the current
+  barcode-inventory `vendor`/`srp`/`cost`/`shelf_stock`/`back_stock` schema and
+  falls back to legacy `manufacturer`/`lowest_price`/`highest_price` rows.
+  `Unit SRP` comes from positive local `srp` (or old price pair); `Unit Cost`
+  uses local `cost` when present, otherwise derives from the mapping margin
+  (`SRP × (1 − margin)`). Margin/RSP stay blank when a product has no price.
 - **Dirty-data normalisation**:
   - GTIN canonical keys (`012000161001`, `0012000161001`, `00012000161001`
     all match as one product), check-digit validation warnings.
@@ -352,16 +366,16 @@ Tables: `copos_items`, `copos_categories`, `sales`, `sale_lines`,
 | `copos_bridge_cli.py` | Argparse CLI over the same translator |
 | `copos-mapping.example.json` | Template for the git-ignored `copos-mapping.json` |
 | `samples/` | Synthetic example CoPOS files in every supported layout |
-| `test_copos_bridge.py` | 27 offline tests: normalisation, codecs, store, export, mapping, import plan/apply/overwrite, field/heading-only selection, counts, TLOG, CLI, GUI smoke |
+| `test_copos_bridge.py` | 29 offline tests: normalisation, codecs, store, export, mapping, import plan/apply/overwrite, field/heading-only selection, counts, TLOG, current-schema compatibility, CLI, GUI smoke |
 | `test_integration_copos_sim.py` | Round-trip integration against sibling `../copos-sim` (skipped if absent) |
 | `copos-bridge.db`, `copos-mapping.json`, `copos-out/` | Runtime files (git-ignored) |
 
 ## Tests
 
 ```bash
-python3 -m unittest test_copos_bridge -v          # 27 tests (GUI skipped without display)
+python3 -m unittest test_copos_bridge -v          # 29 tests (GUI skipped without display)
 xvfb-run -a python3 -m unittest test_copos_bridge -v   # includes GUI smoke
-python3 -m unittest test_integration_copos_sim -v      # needs ../copos-sim sibling
+python3 -m unittest test_integration_copos_sim -v      # 1 test; needs ../copos-sim sibling
 ```
 
 Both suites are run with `-W error::ResourceWarning` in development.

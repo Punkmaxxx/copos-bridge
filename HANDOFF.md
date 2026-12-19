@@ -22,6 +22,22 @@ the CoPOS POS system's tab-delimited file interfaces:
 
 Everything is stdlib-only Python 3.10+; runtime data is git-ignored.
 
+## Current state (2026-12-19)
+
+- Working tree on `main`, docs current with a concise **Features** list in
+  `README.md` and architecture/decisions here.
+- Tests: `test_copos_bridge.py` **29 tests pass** (2 GUI/display skips headless;
+  run under `xvfb-run` for GUI smoke), `test_integration_copos_sim.py` **1 test
+  pass**, companion `copos-sim` **33 tests pass** (4 skips).
+- Current barcode-inventory schema supported end to end: reads `vendor`, `srp`,
+  `cost`, `shelf_stock`, `back_stock` with legacy fallback; export uses local
+  `cost` for `unit_cost` when present (else margin); import maps logical
+  `price` to `srp` on current DBs and to `lowest_price`/`highest_price` on
+  legacy DBs.
+- Latest local real-catalog dry run: 1,200 products → 1,197 CoPOS items / 38
+  categories / 162 priced rows (read-only; output to `/tmp`). Production
+  barcode-inventory schema migration `0008_product_fields.sql` is applied.
+
 ## CoPOS research provenance (public sources)
 
 Formats were implemented from CoPOS's publicly published documentation and
@@ -61,7 +77,7 @@ templates (no CoPOS source/binaries are included here):
 | `bridge_app.py` | Tkinter GUI (two tabs + activity log), thin over translator |
 | `copos_bridge_cli.py` | Argparse CLI |
 | `samples/` | Synthetic files generated using the codecs (not copied from CoPOS templates) |
-| `test_copos_bridge.py` | 27 offline tests incl. GUI smoke |
+| `test_copos_bridge.py` | 29 offline tests incl. GUI smoke and current-schema compatibility |
 | `test_integration_copos_sim.py` | Cross-repo round trip with `../copos-sim` |
 
 ### Design decisions worth remembering
@@ -153,21 +169,23 @@ templates (no CoPOS source/binaries are included here):
 
 ## Verification status
 
-- `python3 -m unittest test_copos_bridge -v` — 27 tests, pass
-  (`xvfb-run` for GUI smoke; headless skips just that test). New field-selection
+- `python3 -m unittest test_copos_bridge -v` — **29 tests, pass**
+  (`xvfb-run` for GUI smoke; headless skips just that test). Field-selection
   tests cover heading resolution, price-only plan/apply/overwrite (including
   qty untouched even with `--overwrite-qty` unless Qty is selected), qty-only
   selection gating, CLI `fields`/`--fields`/`--headings`/unknown-heading
-  errors, and the GUI Prices-only flow + re-preview + no-fields error.
+  errors, GUI Prices-only flow + re-preview + no-fields error, and the new
+  current-schema test (`vendor`/`srp`/`cost` read, local-cost export, `srp`
+  import, legacy columns absent).
 - `python3 -m unittest test_integration_copos_sim -v` — 1 test, pass with
   sibling `../copos-sim`.
 - Real local catalog checked with
   `copos_bridge_cli.py export --out /tmp/cb-out` against
-  `../barcode-inventory/databases` (1200 rows → 1197 items after merging 3
-  duplicate GTINs, 38 categories, 162 priced rows) without modifying local
+  `../barcode-inventory/databases` (1200 products → 1197 items after merging
+  3 duplicate GTINs, 38 categories, 162 priced rows) without modifying local
   DBs (only read-only connections for load; output to `/tmp`).
-- Sim suite: `python3 -m unittest test_copos_sim -v` — 22 tests, pass under
-  Xvfb.
+- Sim suite: `python3 -m unittest test_copos_sim -v` — **33 tests, pass**
+  (4 display/GUI skips headless; run under `xvfb-run` for GUI tests).
 
 ## Operational pitfalls
 
@@ -233,9 +251,11 @@ templates (no CoPOS source/binaries are included here):
   `UPC-2` pack multipliers.
 - **Member file import/export** (Membership Template) if membership joins
   become relevant.
-- **Vendor/cost-aware pricing**: barcode-inventory has no cost field; mapping
-  derives cost from margin. If invoice cost data is captured later, populate
-  `unit_cost`/`case_cost` directly and export case fields.
+- **Vendor/cost-aware pricing**: current barcode-inventory now has `cost` and
+  `vendor`, and export already uses local `cost` for `unit_cost` when present
+  (falling back to margin). Remaining: add a CoPOS `Unit Cost` → local `cost`
+  import field and map CoPOS vendor codes onto the local `vendor` field/case
+  fields. If cost is absent, mapping still derives cost from margin.
 - **Sale file export** from spoilage red-flag suggestions (CoPOS `SA######.TXT`)
   and direct `IPTMP###.TXT` price updates from local price edits.
 - **Optional web UI** on Cloudflare/D1 if the portable workflow needs it (no
