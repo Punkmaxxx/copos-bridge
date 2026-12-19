@@ -74,8 +74,11 @@ templates (no CoPOS source/binaries are included here):
    produces `fill` (local empty) and `conflicts` (both differ). `apply_import_plan`
    applies fill; overwrite only when `overwrite=True`. Brand codes fill an
    empty brand only and never conflict with a local brand name. Price is a
-   single logical field (`price`) expanded to `lowest_price`/`highest_price` on
-   apply.
+   single logical field (`price`) expanded to `srp` on current barcode-inventory
+   databases (18+ fields with `vendor`/`srp`/`cost`) or to
+   `lowest_price`/`highest_price` on legacy schema databases; reads accept both
+   schemas (`vendor` falls back to `manufacturer`; `srp` falls back to the old
+   price pair).
 3. **QOH semantics**: `qty_on_hand` in parsed CoPOS rows is `None` when the
    source cell is blank (so a re-import can't zero stock) and `float` when
    supplied (explicit 0 stays 0). Staging inserts coalesce None→0.0; matched

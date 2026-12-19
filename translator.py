@@ -235,18 +235,20 @@ def load_local_catalog(barcode_dir: str) -> dict:
                 cols = {r[1] for r in conn.execute("PRAGMA table_info(products)").fetchall()}
                 if not cols:
                     continue
-                sel = ", ".join(c for c in (
-                    "upc", "title", "brand", "manufacturer", "description", "category",
-                    "size", "lowest_price", "highest_price", "quantity_on_hand",
-                    "lookup_status", "lookup_sources", "created_at", "updated_at",
-                    "created_by", "updated_by") if c in cols)
-                cur = conn.execute(f"SELECT {sel} FROM products")
+                cur = conn.execute("SELECT * FROM products")
                 count = 0
                 for r in cur.fetchall():
                     d = dict(r)
-                    for k in ("title", "brand", "manufacturer", "description", "category",
-                              "size", "lookup_status", "lookup_sources", "created_at",
-                              "updated_at", "created_by", "updated_by"):
+                    vendor = nz.clean_text(d.get("vendor") or d.get("manufacturer") or "")
+                    if "title" in d:
+                        d["title"] = nz.clean_text(d.get("title", ""))
+                    if "brand" in d:
+                        d["brand"] = nz.clean_text(d.get("brand", ""))
+                    d["manufacturer"] = vendor
+                    d["vendor"] = vendor
+                    for k in ("description", "category", "size", "lookup_status",
+                              "lookup_sources", "created_at", "updated_at",
+                              "created_by", "updated_by"):
                         d[k] = nz.clean_text(d.get(k, ""))
                     upc = nz.clean_text(d.get("upc", ""))
                     if not upc:
@@ -256,18 +258,21 @@ def load_local_catalog(barcode_dir: str) -> dict:
                     d["source_db"] = label
                     d["source_slug"] = stem
                     d["source_file"] = path
-                    # Pick a usable retail price: lowest positive, else highest positive.
+                    # New schema: numeric srp (fallback to the legacy price
+                    # columns for pre-migration databases).
                     price = None
-                    for pk in ("lowest_price", "highest_price"):
-                        pv = nz.parse_number(d.get(pk))
-                        if pv is not None and pv > 0:
-                            price = pv
-                            break
-                    if price is None:
-                        hv = nz.parse_number(d.get("highest_price"))
-                        if hv is not None and hv > 0:
-                            price = hv
+                    srp = nz.parse_number(d.get("srp"))
+                    if srp is not None and srp > 0:
+                        price = srp
+                    else:
+                        for pk in ("lowest_price", "highest_price"):
+                            pv = nz.parse_number(d.get(pk))
+                            if pv is not None and pv > 0:
+                                price = pv
+                                break
                     d["price"] = price
+                    cost = nz.parse_number(d.get("cost"))
+                    d["cost"] = cost if cost is not None and cost >= 0 else None
                     qty = nz.parse_number(d.get("quantity_on_hand"))
                     d["qty"] = int(qty) if qty is not None else 0
                     if d["category"]:
@@ -384,7 +389,11 @@ def build_export_rows(mapping: MappingConfig, catalog: dict) -> dict:
         except (TypeError, ValueError):
             margin = None
         price = r.get("price")
-        if price is not None and price > 0 and margin is not None:
+        local_cost = nz.parse_number(r.get("cost"))
+        if price is not None and price > 0 and local_cost is not None and local_cost >= 0:
+            unit_srp = round(price, 2)
+            unit_cost = round(local_cost, 2)
+        elif price is not None and price > 0 and margin is not None:
             unit_srp = round(price, 2)
             unit_cost = round(price * (1 - margin / 100.0), 2)
         elif price is not None and price > 0:
@@ -1041,6 +1050,9 @@ def apply_import_plan(plan: dict, barcode_dir: str,
             if e["status"] == "matched":
                 local = e["local"]
                 fields = dict(e.get("fill", {}))
+                c = conn_for(local["file"])
+                conn = c
+                cols = {r["name"] for r in conn.execute("PRAGMA table_info(products)").fetchall()}
                 if overwrite:
                     for c in e.get("conflicts", []):
                         fields[c["field"]] = c["copos"]
@@ -1048,8 +1060,17 @@ def apply_import_plan(plan: dict, barcode_dir: str,
                     fields["quantity_on_hand"] = int(copos.get("qty_on_hand") or 0)
                 if "price" in fields:
                     price_val = fields.pop("price")
-                    fields["lowest_price"] = price_val
-                    fields["highest_price"] = price_val
+                    if "srp" in cols or "lowest_price" not in cols:
+                        fields["srp"] = price_val
+                    else:
+                        fields["lowest_price"] = price_val
+                        fields["highest_price"] = price_val
+                if "lowest_price" in fields and "lowest_price" not in cols:
+                    price_val = fields.pop("lowest_price")
+                    fields.pop("highest_price", None)
+                    fields["srp"] = price_val
+                if "manufacturer" in fields and "manufacturer" not in cols and "vendor" in cols:
+                    fields["vendor"] = fields.pop("manufacturer")
                 if not fields:
                     summary["skipped"] += 1
                     summary["items"].append({"upc": local["upc"], "status": "unchanged"})
@@ -1057,8 +1078,13 @@ def apply_import_plan(plan: dict, barcode_dir: str,
                         store.upsert_link(e["canonical_key"], local["upc"], local["db"],
                                           local["title"], e.get("match_method", "gtin"))
                     continue
-                c = conn_for(local["file"])
-                cols = {r["name"] for r in c.execute("PRAGMA table_info(products)").fetchall()}
+                if "srp" in cols:
+                    if "lowest_price" in fields:
+                        fields_pop = fields.pop("lowest_price")
+                        fields.pop("highest_price", None)
+                        fields["srp"] = fields_pop
+                    if "manufacturer" in fields and "vendor" in cols:
+                        fields["vendor"] = fields.pop("manufacturer")
                 sets = []
                 vals = []
                 for k, v in fields.items():
@@ -1076,8 +1102,8 @@ def apply_import_plan(plan: dict, barcode_dir: str,
                 if "updated_by" in cols:
                     sets.append("updated_by=?")
                     vals.append("copos-bridge")
-                c.execute(f"UPDATE products SET {', '.join(sets)} WHERE upc=?", vals + [local["upc"]])
-                c.commit()
+                conn.execute(f"UPDATE products SET {', '.join(sets)} WHERE upc=?", vals + [local["upc"]])
+                conn.commit()
                 summary["updated"] += 1
                 summary["items"].append({"upc": local["upc"], "status": "updated",
                                          "fields": sorted(fields.keys())})
@@ -1096,6 +1122,12 @@ def apply_import_plan(plan: dict, barcode_dir: str,
                     continue
                 c = conn_for(target_path)
                 cols = {r["name"] for r in c.execute("PRAGMA table_info(products)").fetchall()}
+                if "srp" in cols and "lowest_price" not in cols and "lowest_price" in p:
+                    price_val = p.pop("lowest_price")
+                    p.pop("highest_price", None)
+                    p["srp"] = price_val
+                if "vendor" in cols and "manufacturer" not in cols and "manufacturer" in p:
+                    p["vendor"] = p.pop("manufacturer")
                 existing = c.execute("SELECT * FROM products WHERE upc=?", (upc,)).fetchone()
                 if existing:
                     # never clobber an existing target row silently: fill-empty
@@ -1104,9 +1136,19 @@ def apply_import_plan(plan: dict, barcode_dir: str,
                     for k in ("title", "brand", "category", "size"):
                         if k in p and k in cols and p.get(k) and not existing[k]:
                             sets.append(f"{k}=?"); vals.append(p[k]); changed.append(k)
-                    for k in ("lowest_price", "highest_price"):
-                        if k in p and k in cols and p.get(k) is not None and existing[k] in (None, 0, ""):
+                    for k in (("srp",) if ("srp" in cols and "lowest_price" not in cols)
+                              else ("lowest_price", "highest_price")):
+                        if k == "srp":
+                            price_val = p.get("lowest_price")
+                            if price_val is None:
+                                price_val = p.get("highest_price")
+                            if price_val is not None and existing["srp"] in (None, 0, ""):
+                                sets.append("srp=?"); vals.append(price_val); changed.append("srp")
+                        elif k in p and k in cols and p.get(k) is not None and existing[k] in (None, 0, ""):
                             sets.append(f"{k}=?"); vals.append(p[k]); changed.append(k)
+                    if "manufacturer" in p and "vendor" in cols and "manufacturer" not in cols:
+                        if p.get("manufacturer") and not existing["vendor"]:
+                            sets.append("vendor=?"); vals.append(p["manufacturer"]); changed.append("vendor")
                     if changed:
                         if "updated_at" in cols:
                             sets.append("updated_at=?"); vals.append(ts)

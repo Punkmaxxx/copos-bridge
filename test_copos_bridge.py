@@ -607,6 +607,64 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(reloaded.reverse_categories()["BEV"], "Beverages")
 
 
+    def test_current_barcode_schema_read_export_and_import(self):
+        # Current barcode-inventory schema: vendor / srp / cost / shelf+back.
+        tmp = tempfile.mkdtemp(prefix="cb-newschema-")
+        try:
+            dbs = os.path.join(tmp, "databases")
+            os.makedirs(dbs)
+            conn = sqlite3.connect(os.path.join(dbs, "chips.db"))
+            conn.execute("""CREATE TABLE products (
+                upc TEXT PRIMARY KEY, title TEXT DEFAULT '', brand TEXT DEFAULT '',
+                vendor TEXT DEFAULT '', description TEXT DEFAULT '',
+                category TEXT DEFAULT '', gpc_category TEXT DEFAULT '',
+                size TEXT DEFAULT '', image_url TEXT DEFAULT '', srp REAL,
+                cost REAL, shelf_stock INTEGER DEFAULT 0, back_stock INTEGER DEFAULT 0,
+                allergens TEXT DEFAULT '', ingredients TEXT DEFAULT '',
+                nutriments TEXT DEFAULT '', lookup_status TEXT DEFAULT 'not_found',
+                lookup_sources TEXT DEFAULT '', quantity_on_hand INTEGER DEFAULT 0,
+                last_scanned_at TEXT DEFAULT '', created_at TEXT DEFAULT '',
+                updated_at TEXT DEFAULT '', rev INTEGER DEFAULT 0,
+                created_by TEXT DEFAULT '', updated_by TEXT DEFAULT '')""")
+            conn.execute(
+                "INSERT INTO products (upc,title,brand,vendor,category,size,srp,cost,"
+                "shelf_stock,back_stock,quantity_on_hand,lookup_status) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                (A_CODE, "Cola", "Coca-Cola", "Vendor Co", "Beverages",
+                 "12 oz", 4.99, 2.25, 3, 2, 5, "found"))
+            conn.commit()
+            conn.close()
+            cat = tr.load_local_catalog(dbs)
+            row = next(r for r in cat["rows"] if r["upc"] == A_CODE)
+            self.assertEqual(row["vendor"], "Vendor Co")
+            self.assertEqual(row["manufacturer"], "Vendor Co")
+            self.assertEqual(row["price"], 4.99)
+            self.assertEqual(row["cost"], 2.25)
+            self.assertEqual(row["qty"], 5)
+            mapping = tr.MappingConfig(os.path.join(tmp, "mapping.json"))
+            mapping.ensure_categories(cat["categories"])
+            built = tr.build_export_rows(mapping, cat)
+            item = next(i for i in built["items"] if i["code"] == A_CODE)
+            self.assertEqual(item["unit_srp"], "4.99")
+            self.assertEqual(item["unit_cost"], "2.25")
+            plan = tr.build_import_plan([{
+                "item_code": A_CODE, "description": "Cola", "pack_size": "12 oz",
+                "unit_srp": 5.49, "qty_on_hand": 5,
+                "canonical_key": row["canonical_key"],
+            }], cat, mapping, fields=["price"])
+            res = tr.apply_import_plan(plan, dbs, target_label="default",
+                                       mapping=mapping, overwrite=True)
+            self.assertEqual(res["updated"], 1)
+            c = sqlite3.connect(os.path.join(dbs, "chips.db"))
+            srp = c.execute("SELECT srp FROM products WHERE upc=?", (A_CODE,)).fetchone()[0]
+            cols = {r[1] for r in c.execute("PRAGMA table_info(products)").fetchall()}
+            c.close()
+            self.assertEqual(srp, 5.49)
+            self.assertNotIn("lowest_price", cols)
+            self.assertNotIn("highest_price", cols)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
 class ImportPlanTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="cb-import-")
