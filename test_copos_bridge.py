@@ -1542,3 +1542,49 @@ class GuiTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class ExistingTargetModernSchemaTests(unittest.TestCase):
+    def test_new_item_fills_empty_srp_on_modern_existing_target_row(self):
+        tmp = tempfile.mkdtemp(prefix="cb-target-srp-")
+        try:
+            bdir = os.path.join(tmp, "databases")
+            os.makedirs(bdir)
+            target = os.path.join(bdir, "target.db")
+            c = sqlite3.connect(target)
+            c.execute("""CREATE TABLE products (
+                upc TEXT PRIMARY KEY, title TEXT DEFAULT '', brand TEXT DEFAULT '',
+                vendor TEXT DEFAULT '', description TEXT DEFAULT '', category TEXT DEFAULT '',
+                size TEXT DEFAULT '', srp REAL, cost REAL, shelf_stock INTEGER DEFAULT 0,
+                back_stock INTEGER DEFAULT 0, quantity_on_hand INTEGER DEFAULT 0,
+                lookup_status TEXT DEFAULT '', lookup_sources TEXT DEFAULT '',
+                updated_at TEXT DEFAULT '', updated_by TEXT DEFAULT '',
+                created_at TEXT DEFAULT '', rev INTEGER DEFAULT 0)""")
+            c.execute(
+                "INSERT INTO products(upc, title, brand, category, size, srp, quantity_on_hand) "
+                "VALUES(?,?,?,?,?,?,?)",
+                ("031200001234", "Existing Name", "", "", "", None, 0),
+            )
+            c.commit()
+            c.close()
+            plan = {
+                "selected_fields": ["title", "price"],
+                "entries": [{
+                    "status": "new", "canonical_key": "031200001234",
+                    "item_code": "031200001234", "local": None, "conflicts": [],
+                    "fill": {
+                        "upc": "031200001234", "title": "Existing Name",
+                        "lowest_price": 8.99, "highest_price": 8.99,
+                    },
+                }],
+            }
+            res = tr.apply_import_plan(plan, bdir, target_label="target", apply_new=True)
+            self.assertEqual(res["updated"], 1)
+            c = sqlite3.connect(target)
+            c.row_factory = sqlite3.Row
+            row = c.execute("SELECT srp, title FROM products WHERE upc=?", ("031200001234",)).fetchone()
+            c.close()
+            self.assertEqual(row["srp"], 8.99)
+            self.assertEqual(row["title"], "Existing Name")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)

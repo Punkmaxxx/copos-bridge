@@ -1054,8 +1054,8 @@ def apply_import_plan(plan: dict, barcode_dir: str,
                 conn = c
                 cols = {r["name"] for r in conn.execute("PRAGMA table_info(products)").fetchall()}
                 if overwrite:
-                    for c in e.get("conflicts", []):
-                        fields[c["field"]] = c["copos"]
+                    for conflict in e.get("conflicts", []):
+                        fields[conflict["field"]] = conflict["copos"]
                 if overwrite_qty and qty_allowed and copos and copos.get("qty_on_hand") is not None:
                     fields["quantity_on_hand"] = int(copos.get("qty_on_hand") or 0)
                 if "price" in fields:
@@ -1151,7 +1151,9 @@ def apply_import_plan(plan: dict, barcode_dir: str,
                     for k in (("srp",) if ("srp" in cols and "lowest_price" not in cols)
                               else ("lowest_price", "highest_price")):
                         if k == "srp":
-                            price_val = p.get("lowest_price")
+                            price_val = p.get("srp")
+                            if price_val is None:
+                                price_val = p.get("lowest_price")
                             if price_val is None:
                                 price_val = p.get("highest_price")
                             if price_val is not None and existing["srp"] in (None, 0, ""):
@@ -1373,7 +1375,8 @@ def compare_counts(store: BridgeStore, catalog: dict, mapping: MappingConfig | N
                             "local_qty": None, "delta": None, "local": None})
             continue
         totals["copos_qty"] += copos_qty
-        primary = sorted(matches, key=lambda x: (x.get("qty", 0) > 0, bool(x.get("title"))))[0]
+        primary = max(matches, key=lambda x: (
+            x.get("qty", 0) > 0, bool(x.get("title")), x.get("qty", 0)))
         local_qty = primary.get("qty") or 0
         totals["matched"] += 1
         totals["local_qty"] += local_qty

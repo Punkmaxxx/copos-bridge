@@ -37,7 +37,12 @@ Everything is stdlib-only Python 3.10+; runtime data is git-ignored.
   legacy DBs. **Audit fix (2026-12-19):** applying inventory counts or
   quantity overwrites on current-schema DBs preserves back stock and recomputes
   shelf stock to equal `quantity_on_hand`; new rows get `shelf_stock=qty`,
-  `back_stock=0` (verified with scratch round-trip `SPLIT_OK`).
+  `back_stock=0` (verified with scratch round-trip `SPLIT_OK`). **Audit parity
+  fixes (2026-12-19):** count comparison now applies the same best-stocked
+  duplicate row as the web bridge (previously first listed), and filling an
+  existing target row with an empty `srp` on the current barcode schema now
+  maps the planned `lowest_price` correctly (legacy `lowest_price`/`highest_price`
+  DBs unchanged); added a regression test (`test_copos_bridge.py` 29 tests).
 - **Web version (2026-12-19):** bridge also runs in the
   `spoilage-tracker/web` Worker/D1 site at
   `https://spoiled-rotten.date/co-pos/bridge/` (portal `/co-pos/`). Exports the
@@ -50,7 +55,7 @@ Everything is stdlib-only Python 3.10+; runtime data is git-ignored.
   6.49; new target DB creation as admin; counts 8→9 with shelf/back 7/2;
   unknown count not found). Web limits: no TLOG/sale-file/movement import,
   category writes to inventory, live CoPOS sync; new DB creation requires
-  admin. Web tests `npm test` 49/49 include shared codec coverage
+  admin. Web tests `npm test` 52/52 include shared codec coverage
   (`tests/copos.test.mjs`). Desktop suite unchanged at 29 (2 GUI skips; 31 with
   display) + integration 1. See `spoilage-tracker/web/README.md` → "CoPOS area".
 - Latest local real-catalog dry run: 1,200 products → 1,197 CoPOS items / 38
