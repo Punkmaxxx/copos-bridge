@@ -22,6 +22,7 @@ import re
 import shutil
 import sqlite3
 import time
+import urllib.parse
 from dataclasses import dataclass, field
 
 import copos_formats as fmt
@@ -229,7 +230,8 @@ def load_local_catalog(barcode_dir: str) -> dict:
         stem = os.path.splitext(os.path.basename(path))[0]
         label = display_label(stem)
         try:
-            conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+            uri = "file:" + urllib.parse.quote(path) + "?mode=ro"
+            conn = sqlite3.connect(uri, uri=True)
             conn.row_factory = sqlite3.Row
             try:
                 cols = {r[1] for r in conn.execute("PRAGMA table_info(products)").fetchall()}
@@ -770,10 +772,12 @@ def build_import_plan(copos_items: list[dict], catalog: dict, mapping: MappingCo
     for key in order:
         group = grouped[key]
         def rank(it):
+            internal = nz.parse_number(it.get("item_internal"))
             return (it.get("active") == "Y",
                     bool(it.get("description")),
                     it.get("unit_srp") is not None,
-                    it.get("item_internal") or "0")
+                    internal if internal is not None else 0.0,
+                    (it.get("item_internal") or "0"))
         # stable: prefer active, described, priced, latest internal number
         try:
             best = max(reversed(group), key=rank)
@@ -796,7 +800,7 @@ def build_import_plan(copos_items: list[dict], catalog: dict, mapping: MappingCo
                 r.get("qty", 0) > 0, bool(r.get("title")), r["source_db"] == mapping.data.get("target_label")))
             primary = matches[0]
             entry = _plan_matched(best, primary, matches[1:], rev_cats, mapping,
-                                  match_method, selected_fields)
+                                  match_method, selected_fields, categories_by_code)
             entry["status"] = "matched"
         else:
             entry = _plan_new(best, rev_cats, mapping, categories_by_code,
@@ -810,6 +814,8 @@ def build_import_plan(copos_items: list[dict], catalog: dict, mapping: MappingCo
                 for d in duplicates
             ]
         entry["copos"] = best
+        entry["copos_category_display"] = _copos_category_local(
+            best.get("category_code", ""), {}, categories_by_code or {})[0] or best.get("category_code", "") or ""
         entries.append(entry)
 
     counts = {"matched": 0, "new": 0, "conflicts": 0, "duplicate_copos": 0, "skipped": 0}
@@ -839,10 +845,11 @@ def _copos_category_local(code: str, rev_cats: dict[str, str],
 
 def _plan_matched(it: dict, local: dict, other_matches: list[dict],
                   rev_cats: dict[str, str], mapping: MappingConfig,
-                  match_method: str, fields: list[str] | None = None) -> dict:
+                  match_method: str, fields: list[str] | None = None,
+                  categories_by_code: dict | None = None) -> dict:
     selected = set(fields) if fields is not None else set(ALL_IMPORT_FIELDS)
     cat_local, cat_mapped = _copos_category_local(it.get("category_code", ""), rev_cats,
-                                                 {})
+                                                 categories_by_code or {})
     copos_brand = nz.clean_text(it.get("brand_code", ""))
     copos_price = _comparable_price(it.get("unit_srp"))
     local_price = _comparable_price(local.get("price"))
@@ -858,7 +865,7 @@ def _plan_matched(it: dict, local: dict, other_matches: list[dict],
     if "title" in selected:
         candidates["title"] = (local_title, copos_title)
     if "category" in selected:
-        candidates["category"] = (local_category, cat_local if cat_mapped else "")
+        candidates["category"] = (local_category, cat_local)
     if "size" in selected:
         candidates["size"] = (local_size, copos_size)
     if "price" in selected:
@@ -966,6 +973,9 @@ def _backup_db_files(barcode_dir: str, paths: list[str], dest: str) -> None:
                 src.close()
         except sqlite3.Error:
             shutil.copy2(p, target)
+            for suffix in ("-wal", "-shm"):
+                if os.path.isfile(p + suffix):
+                    shutil.copy2(p + suffix, target + suffix)
 
 
 def ensure_products_db(path: str) -> None:
@@ -1115,7 +1125,6 @@ def apply_import_plan(plan: dict, barcode_dir: str,
                     sets.append("updated_by=?")
                     vals.append("copos-bridge")
                 conn.execute(f"UPDATE products SET {', '.join(sets)} WHERE upc=?", vals + [local["upc"]])
-                conn.commit()
                 summary["updated"] += 1
                 summary["items"].append({"upc": local["upc"], "status": "updated",
                                          "fields": sorted(fields.keys())})

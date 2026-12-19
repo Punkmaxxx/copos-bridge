@@ -1588,3 +1588,100 @@ class ExistingTargetModernSchemaTests(unittest.TestCase):
             self.assertEqual(row["title"], "Existing Name")
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+
+
+class TlogInterleaveAndCategoryTests(unittest.TestCase):
+    def test_interleaved_tlog_records_group_by_type_date_and_doc_no(self):
+        hdr_s = {k: "" for k in fmt.TLOG_SALE_HEADER}
+        hdr_s.update({"txn_type": "S", "record_type": "H", "sale_date": "12/19/2026",
+                      "sale_no": "3", "register_no": "1", "items_in_sale": "1",
+                      "total_sale": "7.99", "net_sale": "7.99", "sale_time": "8:12 AM"})
+        line_s = {k: "" for k in fmt.TLOG_SALE_LINE}
+        line_s.update({"txn_type": "S", "record_type": "L", "sale_date": "12/19/2026",
+                       "sale_no": "3", "item_code": A_CODE, "qty_sold": "1",
+                       "extension": "7.99"})
+        hdr_r = {k: "" for k in fmt.TLOG_RETURN_HEADER}
+        hdr_r.update({"txn_type": "R", "record_type": "H", "return_date": "12/19/2026",
+                      "return_no": "1", "register_no": "1", "returned_items": "1",
+                      "return_time": "9:30 AM", "total_return": "5.29", "net_return": "5.29"})
+        line_r = {k: "" for k in fmt.TLOG_RETURN_LINE}
+        line_r.update({"txn_type": "R", "record_type": "L", "return_date": "12/19/2026",
+                       "return_no": "1", "item_code": B_CODE, "qty_returned": "1",
+                       "extension": "5.29"})
+        raw = fmt.tlog_text([
+            {"txn_type": "S", "header": hdr_s, "lines": [line_s]},
+            {"txn_type": "R", "header": hdr_r, "lines": [line_r]},
+        ]).splitlines()
+        # S header, then R header, R line, then the S line delayed to the end
+        reordered = "\n".join([raw[0], raw[2], raw[3], raw[1]]) + "\n"
+        parsed = fmt.parse_tlog_text(reordered)
+        self.assertEqual(len(parsed), 2)
+        by_type = {t["txn_type"]: t for t in parsed}
+        self.assertEqual(by_type["S"]["header"]["sale_no"], "3")
+        self.assertEqual(by_type["S"]["lines"][0]["item_code"], A_CODE)
+        self.assertEqual(by_type["R"]["header"]["return_no"], "1")
+        self.assertEqual(by_type["R"]["lines"][0]["item_code"], B_CODE)
+
+    def test_orphan_tlog_line_staged_and_return_time_preserved(self):
+        tmp = tempfile.mkdtemp(prefix="cb-tlog-orphan-")
+        store = BridgeStore(os.path.join(tmp, "bridge.db"))
+        try:
+            hdr_r = {k: "" for k in fmt.TLOG_RETURN_HEADER}
+            hdr_r.update({"txn_type": "R", "record_type": "H", "return_date": "12/19/2026",
+                          "return_no": "2", "register_no": "1", "returned_items": "bad",
+                          "return_time": "9:45 AM", "total_return": "5.29", "net_return": "5.29"})
+            line_r = {k: "" for k in fmt.TLOG_RETURN_LINE}
+            line_r.update({"txn_type": "R", "record_type": "L", "return_date": "12/19/2026",
+                           "return_no": "2", "item_code": B_CODE, "qty_returned": "1",
+                           "extension": "5.29"})
+            orphan_line = {k: "" for k in fmt.TLOG_SALE_LINE}
+            orphan_line.update({"txn_type": "S", "record_type": "L",
+                                "sale_date": "12/18/2026", "sale_no": "7",
+                                "item_code": A_CODE, "qty_sold": "2", "extension": "15.98"})
+            txns = [
+                {"txn_type": "R", "header": hdr_r, "lines": [line_r]},
+                {"txn_type": "S", "header": None, "lines": [orphan_line], "_orphan": True},
+            ]
+            res = store.upsert_sales(txns, source_file="tx.txt")
+            self.assertEqual(res["headers"], 2)
+            self.assertEqual(res["lines"], 2)
+            rrow = store.conn.execute(
+                "SELECT time, items_count FROM sales WHERE txn_type='R'").fetchone()
+            self.assertEqual(rrow["time"], "9:45 AM")
+            self.assertEqual(rrow["items_count"], 0)
+            orphan = store.conn.execute(
+                "SELECT COUNT(*) FROM sale_lines WHERE txn_date='12/18/2026'").fetchone()[0]
+            self.assertEqual(orphan, 1)
+        finally:
+            store.close()
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_matched_plan_category_resolves_from_staged_category_file(self):
+        tmp = tempfile.mkdtemp(prefix="cb-cat-match-")
+        try:
+            code = "031200001234"
+            catalog = {
+                "rows": [{
+                    "upc": code, "canonical_key": nz.canonical_code(code),
+                    "source_db": "Default", "source_slug": "default",
+                    "source_file": os.path.join(tmp, "default.db"),
+                    "title": "Test Product", "brand": "", "category": "", "size": "",
+                    "price": 5.99, "qty": 10,
+                }],
+                "categories": [],
+                "databases": [{"slug": "default", "label": "Default"}],
+            }
+            mapping = tr.MappingConfig(os.path.join(tmp, "mapping.json"))
+            plan = tr.build_import_plan([{
+                "item_code": code, "canonical_key": nz.canonical_code(code),
+                "description": "Test Product", "category_code": "BEVX",
+                "brand_code": "", "pack_size": "", "unit_srp": 6.49,
+            }], catalog, mapping, categories_by_code={
+                "BEVX": {"code": "BEVX", "description": "Beverages"},
+            }, fields=["category"])
+            entry = plan["entries"][0]
+            self.assertEqual(entry["status"], "matched")
+            self.assertEqual(entry["fill"].get("category"), "Beverages")
+            self.assertEqual(entry["copos_category_display"], "Beverages")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)

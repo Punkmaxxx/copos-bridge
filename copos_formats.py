@@ -665,7 +665,7 @@ def parse_tlog_text(text: str) -> list[dict]:
     ``_error`` marker rather than crashing the whole import.
     """
     txns: list[dict] = []
-    current: dict | None = None
+    headers_by_key: dict[tuple[str, str, str], dict] = {}
     for lineno, line in enumerate(text.splitlines(), 1):
         if not line.strip():
             continue
@@ -680,14 +680,20 @@ def parse_tlog_text(text: str) -> list[dict]:
         rec_dict = {name: padded[i] if i < len(padded) else "" for i, name in enumerate(names)}
         rec_dict["_raw_fields"] = len(cells)
         rec_dict["_line"] = lineno
+        date_key = "sale_date" if ttype == "S" else "return_date"
+        no_key = "sale_no" if ttype == "S" else "return_no"
+        key = (ttype, str(rec_dict.get(date_key, "")).strip(), str(rec_dict.get(no_key, "")).strip())
         if rec == "H":
             current = {"txn_type": ttype, "header": rec_dict, "lines": []}
             txns.append(current)
+            headers_by_key[key] = current
         else:
-            if current is None or current["txn_type"] != ttype:
-                # orphan line - create a synthetic header-less txn so data isn't lost
+            current = headers_by_key.get(key)
+            if current is None:
+                # orphan line - synthetic header-less txn so data isn't lost
                 current = {"txn_type": ttype, "header": None, "lines": [], "_orphan": True}
                 txns.append(current)
+                headers_by_key[key] = current
             current["lines"].append(rec_dict)
     return txns
 

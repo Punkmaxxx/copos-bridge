@@ -401,7 +401,7 @@ Tables: `copos_items`, `copos_categories`, `sales`, `sale_lines`,
 ## Tests
 
 ```bash
-python3 -m unittest test_copos_bridge -v          # 29 tests (GUI skipped without display)
+python3 -m unittest test_copos_bridge -v          # 32 tests (GUI skipped without display)
 xvfb-run -a python3 -m unittest test_copos_bridge -v   # includes GUI smoke
 python3 -m unittest test_integration_copos_sim -v      # 1 test; needs ../copos-sim sibling
 ```

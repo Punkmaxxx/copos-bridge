@@ -26,9 +26,9 @@ Everything is stdlib-only Python 3.10+; runtime data is git-ignored.
 
 - Working tree on `main`, docs current with a concise **Features** list in
   `README.md` and architecture/decisions here.
-- Tests: `test_copos_bridge.py` **29 tests pass** (2 GUI/display skips headless;
+- Tests: `test_copos_bridge.py` **32 tests pass** (2 GUI/display skips headless;
   run under `xvfb-run` for GUI smoke), `test_integration_copos_sim.py` **1 test
-  pass**, companion `copos-sim` **38 tests pass** (all under `xvfb-run`;
+  pass**, companion `copos-sim` **42 tests pass** (all under `xvfb-run`;
   6 GUI/display subtests skipped headless).
 - Current barcode-inventory schema supported end to end: reads `vendor`, `srp`,
   `cost`, `shelf_stock`, `back_stock` with legacy fallback; export uses local
@@ -42,7 +42,9 @@ Everything is stdlib-only Python 3.10+; runtime data is git-ignored.
   duplicate row as the web bridge (previously first listed), and filling an
   existing target row with an empty `srp` on the current barcode schema now
   maps the planned `lowest_price` correctly (legacy `lowest_price`/`highest_price`
-  DBs unchanged); added a regression test (`test_copos_bridge.py` 29 tests).
+  DBs unchanged); added regression tests (`test_copos_bridge.py` 32 tests).
+
+- **Second audit fixes (2026-12-19):** matched rows now resolve staged category-file descriptions (filling empty local categories and surfacing conflicts) and show the category display in preview; TLOG parsing groups headers/lines by type/date/doc number (interleaved records no longer mis-group) and stages orphan lines with synthetic headers; return `time` uses `return_time`, numeric field parsing is tolerant of non-numeric values, mixed WAL/SHM files are copied in backup fallback, `apply_import_plan` commits all touched DBs once at the end, GUI invalidates/re-previews stale plans when files/fields/target change, and category display/duplicate rank numeric comparison/URI escaping are fixed. New tests cover interleaving, orphans and staged-category fills.
 - **Web version (2026-12-19):** bridge also runs in the
   `spoilage-tracker/web` Worker/D1 site at
   `https://spoiled-rotten.date/co-pos/bridge/` (portal `/co-pos/`). Exports the
@@ -55,7 +57,7 @@ Everything is stdlib-only Python 3.10+; runtime data is git-ignored.
   6.49; new target DB creation as admin; counts 8→9 with shelf/back 7/2;
   unknown count not found). Web limits: no TLOG/sale-file/movement import,
   category writes to inventory, live CoPOS sync; new DB creation requires
-  admin. Web tests `npm test` 52/52 include shared codec coverage
+  admin. Web tests `npm test` 54/54 include shared codec coverage
   (`tests/copos.test.mjs`). Desktop suite unchanged at 29 (2 GUI skips; 31 with
   display) + integration 1. See `spoilage-tracker/web/README.md` → "CoPOS area".
 - Latest local real-catalog dry run: 1,200 products → 1,197 CoPOS items / 38
@@ -193,7 +195,7 @@ templates (no CoPOS source/binaries are included here):
 
 ## Verification status
 
-- `python3 -m unittest test_copos_bridge -v` — **29 tests, pass**
+- `python3 -m unittest test_copos_bridge -v` — **32 tests, pass**
   (`xvfb-run` for GUI smoke; headless skips just that test). Field-selection
   tests cover heading resolution, price-only plan/apply/overwrite (including
   qty untouched even with `--overwrite-qty` unless Qty is selected), qty-only
@@ -208,8 +210,8 @@ templates (no CoPOS source/binaries are included here):
   `../barcode-inventory/databases` (1200 products → 1197 items after merging
   3 duplicate GTINs, 38 categories, 162 priced rows) without modifying local
   DBs (only read-only connections for load; output to `/tmp`).
-- Sim suite: `python3 -m unittest test_copos_sim -v` — **38 tests, pass**
-  (all 38 pass under `xvfb-run`; 6 display/GUI subtests skip headless).
+- Sim suite: `python3 -m unittest test_copos_sim -v` — **42 tests, pass**
+  (all 42 pass under `xvfb-run`; 6 display/GUI subtests skip headless).
 
 ## Operational pitfalls
 

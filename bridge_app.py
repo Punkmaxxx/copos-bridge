@@ -549,6 +549,9 @@ class BridgeApp(tk.Tk):
             self.import_files.append(p)
             self.file_list.insert("end", f"{os.path.basename(p)}  —  {kind}")
             self.log(f"Added {os.path.basename(p)} (detected: {kind})")
+        self.plan = None
+        self._plan_sig = None
+        self.import_tree.delete(*self.import_tree.get_children())
         self.import_log_status.configure(text=f"{len(self.import_files)} file(s) selected")
 
     def _remove_selected_file(self):
@@ -557,12 +560,16 @@ class BridgeApp(tk.Tk):
             self.file_list.delete(idx)
             if idx < len(self.import_files):
                 self.import_files.pop(idx)
+        self.plan = None
+        self._plan_sig = None
+        self.import_tree.delete(*self.import_tree.get_children())
         self.import_log_status.configure(text=f"{len(self.import_files)} file(s) selected")
 
     def clear_import_files(self):
         self.import_files = []
         self.file_list.delete(0, "end")
         self.plan = None
+        self._plan_sig = None
         self.import_tree.delete(*self.import_tree.get_children())
         self.import_status.configure(text="No files selected")
         self.import_log_status.configure(text="")
@@ -593,6 +600,14 @@ class BridgeApp(tk.Tk):
 
     def _select_prices_only(self):
         self.set_import_fields(["price"])
+
+    def _plan_signature(self):
+        try:
+            fields = tuple(self.selected_import_fields() or ())
+        except ValueError:
+            fields = ()
+        return (tuple(self.import_files), fields,
+                self.target_var.get().strip(), self.barcode_var.get().strip())
 
     def preview_import(self):
         """Import selected files into the staging store and build the merge plan."""
@@ -644,6 +659,7 @@ class BridgeApp(tk.Tk):
             plan = tr.build_import_plan(collected_items, catalog, self.mapping,
                                         cats_by_code, fields=selected_fields)
             self.plan = plan
+            self._plan_sig = self._plan_signature()
             self._render_plan(plan)
             return plan
         finally:
@@ -705,6 +721,11 @@ class BridgeApp(tk.Tk):
             if plan is None:
                 return {"error": "no import plan"}
         target_label = self.target_var.get().strip() or "copos-import"
+        sig = self._plan_signature()
+        if getattr(self, "_plan_sig", None) != sig:
+            plan = self.preview_import()
+            if plan is None:
+                return {"error": "no import plan"}
         store = BridgeStore(self.store_path)
         try:
             res = tr.apply_import_plan(

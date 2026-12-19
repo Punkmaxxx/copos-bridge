@@ -357,34 +357,49 @@ class BridgeStore:
         for txn in txns:
             ttype = txn.get("txn_type", "S")
             header = txn.get("header") or {}
-            if not header:
-                continue
+            raw_lines = txn.get("lines") or []
             is_sale = ttype == "S"
             date_key = "sale_date" if is_sale else "return_date"
             no_key = "sale_no" if is_sale else "return_no"
-            def f(key):
+            def f(key, src=None):
                 try:
-                    v = header.get(key, "")
+                    v = (header if src is None else src).get(key, "")
                     return float(v) if str(v).strip() not in ("", "-") else None
                 except (TypeError, ValueError):
                     return None
-            def s(key):
-                v = header.get(key, "")
+            def s(key, src=None):
+                v = (header if src is None else src).get(key, "")
                 return "" if v is None else str(v).strip()
-            txn_date = s(date_key)
-            txn_no = s(no_key)
-            register_no = s("register_no")
+            def intval(value):
+                n = _numf(value)
+                return int(n) if n is not None else 0
+            if not header:
+                # Stage true orphan lines under a synthetic header derived from
+                # the first line's date/doc number instead of discarding them.
+                if not raw_lines:
+                    continue
+                sample = raw_lines[0]
+                txn_date = s(date_key, sample)
+                txn_no = s(no_key, sample)
+                register_no = s("register_no", sample)
+                if not txn_date and not txn_no:
+                    continue
+            else:
+                txn_date = s(date_key)
+                txn_no = s(no_key)
+                register_no = s("register_no")
             if not txn_date and not txn_no:
                 continue
             if is_sale:
                 gross, total, tax, net = f("gross_sale"), f("total_sale"), f("sales_tax_total"), f("net_sale")
                 cogs, gp = f("cogs"), f("gross_profit")
-                items_count = int(float(header.get("items_in_sale") or 0))
+                items_count = intval(header.get("items_in_sale"))
             else:
                 gross, total, tax, net = f("gross_return"), f("total_return"), f("sales_tax_total"), f("net_return")
-                cogs = sum((_numf(l.get("cogs")) or 0.0) for l in txn.get("lines", []))
+                cogs = sum((_numf(l.get("cogs")) or 0.0) for l in raw_lines)
                 gp = None
-                items_count = int(float(header.get("returned_items") or 0))
+                items_count = intval(header.get("returned_items"))
+            time_value = s("sale_time" if is_sale else "return_time")
             # Replace this document's header + lines for idempotent re-import.
             self.conn.execute(
                 "DELETE FROM sales WHERE txn_type=? AND txn_date=? AND txn_no=? AND register_no=?",
@@ -400,8 +415,8 @@ class BridgeStore:
                    raw_json, source_file, imported_at)
                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (ttype, txn_date, txn_no, register_no, s("cashier"), s("member_no"),
-                 gross, total, tax, net, items_count, cogs, gp, s("void_flag"), s("sale_time"),
-                 json.dumps(header, sort_keys=True, default=str), source_file, ts),
+                 gross, total, tax, net, items_count, cogs, gp, s("void_flag"), time_value,
+                 json.dumps(header or {"_orphan": True, "synthetic": True}, sort_keys=True, default=str), source_file, ts),
             )
             headers += 1
             for idx, line in enumerate(txn.get("lines", []), 1):
