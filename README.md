@@ -34,7 +34,7 @@ sibling apps. Desktop GUI (`bridge_app.py`) and terminal CLI
 - **Import ← CoPOS files** — item exports, categories, pricing, sale files, movement reports, inventory counts and TLOG, normalised and matched to local products.
 - **Safe preview/apply workflow** — matched/new/conflict plan, fill-empty defaults, explicit overwrite flags, automatic SQLite backups and audit trail.
 - **Field/heading-only imports** — select local fields or exact CoPOS headings (e.g. `--fields "Unit SRP"` or `Prices only`) without touching other columns.
-- **Current barcode-inventory schema support** — reads vendor/srp/cost/shelf+back schema with legacy manufacturer/lowest/highest fallback; exports Unit SRP from SRP and Unit Cost from local Cost when present.
+- **Current barcode-inventory schema support** — reads vendor/srp/cost/shelf+back schema with legacy manufacturer/lowest/highest fallback; exports Unit SRP from SRP and Unit Cost from local Cost when present; count/quantity imports keep `shelf_stock + back_stock = quantity_on_hand` (preserving back stock).
 - **Duplicate handling and category mapping** — merges duplicate GTINs across aisle DBs and keeps editable CoPOS category codes/departments/margins.
 - **GUI and CLI** — shared `translator.py` core with Tkinter desktop app and scriptable command line.
 - **Companion simulator tested loop** — cross-repo round-trip tests with clean-room `copos-sim`.
@@ -53,6 +53,9 @@ sibling apps. Desktop GUI (`bridge_app.py`) and terminal CLI
 - **Sane price math + schema compatibility** — reads the current
   barcode-inventory `vendor`/`srp`/`cost`/`shelf_stock`/`back_stock` schema and
   falls back to legacy `manufacturer`/`lowest_price`/`highest_price` rows.
+  Imported quantities and applied counts on current-schema DBs preserve back
+  stock and recompute shelf stock so the split matches `quantity_on_hand`;
+  newly added rows start with `shelf_stock = qty`, `back_stock = 0`.
   `Unit SRP` comes from positive local `srp` (or old price pair); `Unit Cost`
   uses local `cost` when present, otherwise derives from the mapping margin
   (`SRP × (1 − margin)`). Margin/RSP stay blank when a product has no price.

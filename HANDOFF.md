@@ -28,12 +28,16 @@ Everything is stdlib-only Python 3.10+; runtime data is git-ignored.
   `README.md` and architecture/decisions here.
 - Tests: `test_copos_bridge.py` **29 tests pass** (2 GUI/display skips headless;
   run under `xvfb-run` for GUI smoke), `test_integration_copos_sim.py` **1 test
-  pass**, companion `copos-sim` **33 tests pass** (4 skips).
+  pass**, companion `copos-sim` **38 tests pass** (all under `xvfb-run`;
+  6 GUI/display subtests skipped headless).
 - Current barcode-inventory schema supported end to end: reads `vendor`, `srp`,
   `cost`, `shelf_stock`, `back_stock` with legacy fallback; export uses local
   `cost` for `unit_cost` when present (else margin); import maps logical
   `price` to `srp` on current DBs and to `lowest_price`/`highest_price` on
-  legacy DBs.
+  legacy DBs. **Audit fix (2026-12-19):** applying inventory counts or
+  quantity overwrites on current-schema DBs preserves back stock and recomputes
+  shelf stock to equal `quantity_on_hand`; new rows get `shelf_stock=qty`,
+  `back_stock=0` (verified with scratch round-trip `SPLIT_OK`).
 - Latest local real-catalog dry run: 1,200 products → 1,197 CoPOS items / 38
   categories / 162 priced rows (read-only; output to `/tmp`). Production
   barcode-inventory schema migration `0008_product_fields.sql` is applied.
@@ -184,8 +188,8 @@ templates (no CoPOS source/binaries are included here):
   `../barcode-inventory/databases` (1200 products → 1197 items after merging
   3 duplicate GTINs, 38 categories, 162 priced rows) without modifying local
   DBs (only read-only connections for load; output to `/tmp`).
-- Sim suite: `python3 -m unittest test_copos_sim -v` — **33 tests, pass**
-  (4 display/GUI skips headless; run under `xvfb-run` for GUI tests).
+- Sim suite: `python3 -m unittest test_copos_sim -v` — **38 tests, pass**
+  (all 38 pass under `xvfb-run`; 6 display/GUI subtests skip headless).
 
 ## Operational pitfalls
 

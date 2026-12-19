@@ -1071,6 +1071,18 @@ def apply_import_plan(plan: dict, barcode_dir: str,
                     fields["srp"] = price_val
                 if "manufacturer" in fields and "manufacturer" not in cols and "vendor" in cols:
                     fields["vendor"] = fields.pop("manufacturer")
+                if "quantity_on_hand" in fields and ("shelf_stock" in cols or "back_stock" in cols):
+                    target_qty = max(0, int(fields["quantity_on_hand"] or 0))
+                    old_back = 0
+                    if "back_stock" in cols:
+                        br = conn.execute("SELECT back_stock FROM products WHERE upc=?",
+                                          (local["upc"],)).fetchone()
+                        old_back = max(0, int((br[0] if br else 0) or 0))
+                    fields["quantity_on_hand"] = target_qty
+                    if "shelf_stock" in cols:
+                        fields["shelf_stock"] = target_qty - min(old_back, target_qty)
+                    if "back_stock" in cols:
+                        fields["back_stock"] = min(old_back, target_qty)
                 if not fields:
                     summary["skipped"] += 1
                     summary["items"].append({"upc": local["upc"], "status": "unchanged"})
@@ -1166,6 +1178,12 @@ def apply_import_plan(plan: dict, barcode_dir: str,
                 p["updated_at"] = ts
                 p["created_by"] = "copos-bridge"
                 p["updated_by"] = "copos-bridge"
+                if ("shelf_stock" in cols or "back_stock" in cols) and "quantity_on_hand" in p:
+                    qty = max(0, int(p.get("quantity_on_hand") or 0))
+                    if "shelf_stock" in cols:
+                        p["shelf_stock"] = qty
+                    if "back_stock" in cols:
+                        p["back_stock"] = 0
                 if "rev" in cols:
                     p["rev"] = 0
                 keys = [k for k in p if k in cols]
@@ -1401,6 +1419,18 @@ def apply_counts(comparison: dict, barcode_dir: str,
             c = conns[path]
             cols = {r[1] for r in c.execute("PRAGMA table_info(products)").fetchall()}
             sets, vals = ["quantity_on_hand=?"], [target_qty]
+            if "shelf_stock" in cols or "back_stock" in cols:
+                old_back = 0
+                if "back_stock" in cols:
+                    br = c.execute("SELECT back_stock FROM products WHERE upc=?",
+                                   (local["upc"],)).fetchone()
+                    old_back = max(0, int((br[0] if br else 0) or 0))
+                new_back = min(old_back, max(0, target_qty))
+                new_shelf = max(0, target_qty) - new_back
+                if "shelf_stock" in cols:
+                    sets.append("shelf_stock=?"); vals.append(new_shelf)
+                if "back_stock" in cols:
+                    sets.append("back_stock=?"); vals.append(new_back)
             if "updated_at" in cols:
                 sets.append("updated_at=?"); vals.append(ts)
             if "updated_by" in cols:
