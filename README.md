@@ -60,6 +60,16 @@ sibling apps. Desktop GUI (`bridge_app.py`) and terminal CLI
   (`--overwrite`, `--overwrite-qty`) replace differing fields / apply CoPOS
   QOH. New CoPOS items are created in a target labeled database (default
   `copos-import.db`; never silently overwrites an existing target row).
+- **Field / heading-only imports** — restrict an import to any subset of
+  fields by local field name or by the actual CoPOS column heading
+  (`--fields "Unit SRP"`, `--headings "Description,Unit SRP"`, `--only price`),
+  or untick the field checkboxes in the Import tab (`All fields` / `Prices
+  only` presets). Only selected fields are compared, filled, conflicted or
+  overwritten; every other local column is left untouched. Matching still uses
+  UPC/alt codes, so e.g. `--fields "Unit SRP"` populates prices only. New rows
+  contain just the selected fields; quantities on existing rows require
+  selecting `Qty`/`Inventory QOH` **and** `--overwrite-qty` (or `Overwrite
+  quantities` in the GUI).
 - **All the other CoPOS files**:
   - `ITMCAT.TXT` categories → staged store.
   - `IPTMP###.TXT` price-change file → patches staged item cost/SRP/qty-case.
@@ -111,6 +121,12 @@ python3 copos_bridge_cli.py import-items ITEMS001.TXT ITMCAT.TXT
 # preview + apply (backup taken first)
 python3 copos_bridge_cli.py import-items ITEMS001.TXT --apply --target-label copos-import
 
+# heading-only import: only prices, nothing else (preview first; add --apply to write)
+python3 copos_bridge_cli.py import-items ITEMS001.TXT --fields "Unit SRP"
+# prices only, overwriting existing prices, existing items only
+python3 copos_bridge_cli.py import-items ITEMS001.TXT --fields price --overwrite --no-new --apply
+python3 copos_bridge_cli.py fields                  # list supported fields + CoPOS headings
+
 # TLOG summary; counts comparison; apply counts
 python3 copos_bridge_cli.py import-tlog tx121926.txt
 python3 copos_bridge_cli.py import-counts IN202612.TXT
@@ -127,10 +143,13 @@ python3 copos_bridge_cli.py counts --apply
   CoPOS files…** writes `ITMCAT.TXT`, `ITEMS###.TXT`, `IPTMP###.TXT` and a
   `manifest.json` with warnings/notes and duplicate GTINs.
 - **Import ← CoPOS**: add one or more files (auto-detected by name/content),
-  choose a target database label for new items, **Preview import** → table of
-  matched/new/conflict rows with our vs CoPOS titles, prices, categories and
-  planned action, then **Apply import** (backup + merge). The activity log at
-  the bottom summarises every step.
+  choose a target database label for new items, tick which fields to import
+  (`Title / Brand / Category / Size / Price / Qty`, with **All fields** and
+  **Prices only** presets — the hint line shows which CoPOS heading feeds each
+  field), **Preview import** → table of matched/new/conflict rows with our vs
+  CoPOS titles, prices, categories and planned action, then **Apply import**
+  (backup + merge). Changing the field tickboxes and applying again re-previews
+  automatically. The activity log at the bottom summarises every step.
 
 ### CLI reference
 
@@ -139,7 +158,8 @@ python3 copos_bridge_cli.py counts --apply
 | `status` | Show local DBs/product/category counts + staging store counts |
 | `export [--out DIR] [--prefix 001] [--barcode-dir DIR] [--mapping FILE]` | Write `ITMCAT.TXT`, `ITEMS###.TXT`, `IPTMP###.TXT`, `manifest.json` |
 | `classify FILE...` | Detect each file's CoPOS kind (items/categories/pricing/sale_file/movement/tlog/counts/location/catalog) |
-| `import-items FILE... [--apply] [--target-label LABEL] [--overwrite] [--overwrite-qty] [--no-new]` | Import item/category/pricing/sale/movement/count/TLOG files into the staging store, build a merge plan, optionally apply |
+| `import-items FILE... [--apply] [--target-label LABEL] [--fields FIELDS] [--overwrite] [--overwrite-qty] [--no-new]` | Import item/category/pricing/sale/movement/count/TLOG files into the staging store, build a merge plan, optionally apply. `--fields`/`--headings`/`--only` accept field keys or CoPOS column headings (comma-separated or repeated) to restrict the import to those fields |
+| `fields` | List importable fields, their local columns, and the CoPOS headings that feed them |
 | `import-tlog FILE...` | Import `txMMDDYY.txt` transaction logs; totals, top items, unmatched codes |
 | `import-counts FILE... [--month YYYY-MM] [--apply]` | Import `INYYYYMM.TXT`, compare with local QOH, optionally set matched local quantities |
 | `counts [--month YYYY-MM] [--apply]` | Re-compare imported counts with local catalog |
@@ -206,6 +226,60 @@ Categories used by exported products become rows in `ITMCAT.TXT`
 price produce `IPTMP###.TXT` rows. Every skipped duplicate, invalid check
 digit, missing price, long description, or truncated category becomes a
 `warnings`/`notes` entry in the manifest and GUI/CLI output.
+
+### Field / heading-only imports
+
+You can restrict an item import to any subset of fields. Choose fields either
+by local key or by the CoPOS column heading (case-insensitive; aliases work
+too). Only those fields are compared (conflicts), filled, overwritten, or
+written into new rows — everything else in your databases stays untouched.
+
+| Field key | Local column(s) written | CoPOS headings accepted |
+| --- | --- | --- |
+| `title` | `title` | `Description`, `Item Description` |
+| `brand` | `brand` | `Brand Code`, `Brand`, `Brand Name` |
+| `category` | `category` | `Item Category Code`, `Category`, `CoPOS Category`, `Vendor's Category` |
+| `size` | `size` | `Pack Size`, `Size`, `Pack` |
+| `price` | `lowest_price`, `highest_price` | `Unit SRP`, `SRP`, `MSRP`, `Retail Price`, `Unit Price`, `Price` |
+| `qty_on_hand` | `quantity_on_hand` | `Inventory QOH`, `QOH`, `Quantity on Hand`, `Quantity` |
+
+```bash
+# look up supported fields/headings
+python3 copos_bridge_cli.py fields
+
+# preview a prices-only import using the CoPOS item heading "Unit SRP"
+python3 copos_bridge_cli.py import-items ITEMS001.TXT --fields "Unit SRP"
+
+# apply prices only, overwriting differing existing prices, existing items only
+python3 copos_bridge_cli.py import-items ITEMS001.TXT --fields price --overwrite --no-new --apply
+
+# combine headings/fields, comma-separated or repeated
+python3 copos_bridge_cli.py import-items ITEMS001.TXT --headings "Description,Unit SRP"
+python3 copos_bridge_cli.py import-items ITEMS001.TXT --fields price --fields size
+```
+
+Rules:
+
+- **Matching is unaffected** — UPC/alt-code/PLU matching still finds the local
+  row; field selection only limits what is read from/written to it.
+- **Conflicts are evaluated only for selected fields.** With `--fields price`,
+  differing titles/categories are ignored (no conflict rows for them) and are
+  never changed. `--overwrite` applies selected-field conflicts only, and
+  `--overwrite-qty` is ignored unless `qty_on_hand`/`Inventory QOH` is selected.
+- **Quantities on existing rows** are written only when the field selection
+  includes `qty_on_hand` (or all fields are selected) **and**
+  `--overwrite-qty` / *Overwrite quantities* is enabled.
+- **New items** (`new` entries; disable with `--no-new` or *Create new items*)
+  are created with just `upc` plus the selected fields; unselected columns stay
+  at their defaults and `lookup_status` is `not_found` unless `title` was
+  selected with a value.
+- **Empty/unknown selection is rejected** (`No import fields selected` /
+  `Unknown import field(s)`); `--fields all` (or omitting it) means every field.
+- In the GUI, the Import tab's six field checkboxes drive the same mechanism;
+  **Prices only** selects just `price`, **All fields** resets to default, and
+  applying after changing ticks re-previews automatically. The preview footer
+  shows `Fields: Price (SRP)` etc., and `plan["selected_fields"]` / the apply
+  summary's `fields` field expose the selection in JSON output.
 
 ### CoPOS → local merge plan
 
@@ -277,14 +351,14 @@ Tables: `copos_items`, `copos_categories`, `sales`, `sale_lines`,
 | `copos_bridge_cli.py` | Argparse CLI over the same translator |
 | `copos-mapping.example.json` | Template for the git-ignored `copos-mapping.json` |
 | `samples/` | Synthetic example CoPOS files in every supported layout |
-| `test_copos_bridge.py` | 22 offline tests: normalisation, codecs, store, export, mapping, import plan/apply/overwrite, counts, TLOG, CLI, GUI smoke |
+| `test_copos_bridge.py` | 27 offline tests: normalisation, codecs, store, export, mapping, import plan/apply/overwrite, field/heading-only selection, counts, TLOG, CLI, GUI smoke |
 | `test_integration_copos_sim.py` | Round-trip integration against sibling `../copos-sim` (skipped if absent) |
 | `copos-bridge.db`, `copos-mapping.json`, `copos-out/` | Runtime files (git-ignored) |
 
 ## Tests
 
 ```bash
-python3 -m unittest test_copos_bridge -v          # 22 tests (GUI skipped without display)
+python3 -m unittest test_copos_bridge -v          # 27 tests (GUI skipped without display)
 xvfb-run -a python3 -m unittest test_copos_bridge -v   # includes GUI smoke
 python3 -m unittest test_integration_copos_sim -v      # needs ../copos-sim sibling
 ```

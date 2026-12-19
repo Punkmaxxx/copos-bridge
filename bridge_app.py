@@ -269,6 +269,31 @@ class BridgeApp(tk.Tk):
         ttk.Button(row, text="Apply import", style="Accent.TButton",
                    command=self._apply_clicked).pack(side="right", padx=6)
 
+        fields_row = tk.Frame(opts, bg=PANEL)
+        fields_row.pack(fill="x", padx=8, pady=(0, 4))
+        tk.Label(fields_row, text="Import only these fields:", bg=PANEL, fg=INK,
+                 font=(self.ui_font, 10)).pack(side="left")
+        self.field_vars: dict[str, tk.BooleanVar] = {}
+        self.field_checks: dict[str, ttk.Checkbutton] = {}
+        for key in tr.ALL_IMPORT_FIELDS:
+            spec = tr.FIELD_SPECS[key]
+            var = tk.BooleanVar(value=True)
+            cb = ttk.Checkbutton(fields_row, text=spec.get("gui_label", spec["label"]), variable=var)
+            cb.pack(side="left", padx=(10, 2))
+            self.field_vars[key] = var
+            self.field_checks[key] = cb
+        ttk.Button(fields_row, text="Prices only",
+                   command=self._select_prices_only).pack(side="right")
+        ttk.Button(fields_row, text="All fields",
+                   command=self._select_all_fields).pack(side="right", padx=6)
+        self.fields_hint = tk.Label(
+            opts,
+            text="CoPOS headings → fields:  Description → Title · Brand Code → Brand · "
+                 "Item Category Code → Category · Pack Size → Size · Unit SRP → Price · "
+                 "Inventory QOH → Qty (untick anything you don't want written)",
+            bg=PANEL, fg=MUTED, font=(self.ui_font, 9), anchor="w", justify="left")
+        self.fields_hint.pack(fill="x", padx=8, pady=(0, 8))
+
         prev_panel = tk.Frame(root, bg=PANEL, highlightthickness=1, highlightbackground=BORDER)
         prev_panel.pack(fill="both", expand=True, pady=(0, 6))
         prev_top = tk.Frame(prev_panel, bg=PANEL)
@@ -542,10 +567,43 @@ class BridgeApp(tk.Tk):
         self.import_status.configure(text="No files selected")
         self.import_log_status.configure(text="")
 
+    # -- field-only import selection ---------------------------------------
+    def selected_import_fields(self) -> list[str] | None:
+        """Return selected canonical field keys, or None when all are ticked."""
+        if not hasattr(self, "field_vars"):
+            return None
+        selected = sorted(k for k in tr.ALL_IMPORT_FIELDS if self.field_vars[k].get())
+        if not selected:
+            raise ValueError("Select at least one field to import (or click 'All fields').")
+        if len(selected) == len(tr.ALL_IMPORT_FIELDS):
+            return None
+        return selected
+
+    def set_import_fields(self, keys=None) -> None:
+        """Programmatic field selection (used by presets and tests)."""
+        if not hasattr(self, "field_vars"):
+            return
+        resolved = tr.resolve_field_selection(keys) if keys is not None else None
+        allowed = set(tr.ALL_IMPORT_FIELDS) if resolved is None else set(resolved)
+        for k, var in self.field_vars.items():
+            var.set(k in allowed)
+
+    def _select_all_fields(self):
+        self.set_import_fields(None)
+
+    def _select_prices_only(self):
+        self.set_import_fields(["price"])
+
     def preview_import(self):
         """Import selected files into the staging store and build the merge plan."""
         if not self.import_files:
             self.log("Add CoPOS files before previewing an import.")
+            return None
+        try:
+            selected_fields = self.selected_import_fields()
+        except ValueError as exc:
+            self.log(f"ERROR: {exc}")
+            self.import_log_status.configure(text=str(exc))
             return None
         self.barcode_dir = self.barcode_var.get().strip() or self.barcode_dir
         mapping_path = self.mapping_var.get().strip() or self.mapping_path
@@ -583,7 +641,8 @@ class BridgeApp(tk.Tk):
             self.catalog = catalog
             self.mapping.ensure_categories(catalog["categories"])
             cats_by_code = {c["code"]: dict(c) for c in store.categories()}
-            plan = tr.build_import_plan(collected_items, catalog, self.mapping, cats_by_code)
+            plan = tr.build_import_plan(collected_items, catalog, self.mapping,
+                                        cats_by_code, fields=selected_fields)
             self.plan = plan
             self._render_plan(plan)
             return plan
@@ -624,16 +683,24 @@ class BridgeApp(tk.Tk):
                 local.get("category", ""), e.get("copos_category_display", copos.get("category_code", "")),
                 action))
         c = plan["counts"]
+        fields_txt = tr.field_selection_label(plan.get("selected_fields"))
         self.import_status.configure(
             text=f"{c['matched']} matched · {c['new']} new · {c['conflicts']} conflicts · "
                  f"{c['duplicate_copos']} CoPOS duplicates")
         self.import_log_status.configure(
-            text=f"Preview: {len(plan['entries'])} CoPOS items compared against {plan['local_rows']} local rows. "
-                 "Conflict rows list differing fields; check 'Overwrite existing fields' to replace them.")
+            text=f"Fields: {fields_txt} · Preview: {len(plan['entries'])} CoPOS items compared "
+                 f"against {plan['local_rows']} local rows. Conflict rows list differing fields; "
+                 "check 'Overwrite existing fields' to replace them.")
 
     def apply_import(self):
-        """Apply the current previewed plan (previews first if needed)."""
-        if self.plan is None:
+        """Apply the current previewed plan (re-previews if files or fields changed)."""
+        try:
+            current_fields = self.selected_import_fields()
+        except ValueError as exc:
+            self.log(f"ERROR: {exc}")
+            self.import_log_status.configure(text=str(exc))
+            return {"error": str(exc)}
+        if self.plan is None or self.plan.get("selected_fields") != current_fields:
             plan = self.preview_import()
             if plan is None:
                 return {"error": "no import plan"}
@@ -650,6 +717,7 @@ class BridgeApp(tk.Tk):
         self.log(f"Applied import → target {os.path.basename(res['target_db'])}: "
                  f"{res['added']} added, {res['updated']} updated, {res['skipped']} skipped, "
                  f"{res['conflicts']} conflicts, {res['duplicates_copos']} CoPOS duplicates")
+        self.log(f"  Fields applied: {tr.field_selection_label(res.get('fields'))}")
         self.log(f"  Backup saved to {res['backup_dir']}")
         self.import_status.configure(
             text=f"Applied: {res['added']} added · {res['updated']} updated · {res['skipped']} skipped")

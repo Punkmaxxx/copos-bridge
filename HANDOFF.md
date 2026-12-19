@@ -61,7 +61,7 @@ templates (no CoPOS source/binaries are included here):
 | `bridge_app.py` | Tkinter GUI (two tabs + activity log), thin over translator |
 | `copos_bridge_cli.py` | Argparse CLI |
 | `samples/` | Synthetic files generated using the codecs (not copied from CoPOS templates) |
-| `test_copos_bridge.py` | 22 offline tests incl. GUI smoke |
+| `test_copos_bridge.py` | 27 offline tests incl. GUI smoke |
 | `test_integration_copos_sim.py` | Cross-repo round trip with `../copos-sim` |
 
 ### Design decisions worth remembering
@@ -100,13 +100,34 @@ templates (no CoPOS source/binaries are included here):
    `detect_kind` checks item-template headers (Item Category Code / Department
    #) before sale-file headers. Fixed in both repos' codecs (they each carry a
    copy for independence).
-10. **GUI**: Tkinter style "clam", light macOS-ish palette; mapping table
+10. **Field/heading-only imports**: `FIELD_SPECS` maps six local fields
+    (`title`, `brand`, `category`, `size`, `price`, `qty_on_hand`) to their
+    local columns and accepted CoPOS headings/aliases.
+    `resolve_field_selection()` accepts keys/headings/aliases (comma strings,
+    lists, repeated CLI flags; `None`/`all` → all fields; `[]`/unknown raise
+    ValueError). `build_import_plan(..., fields=...)` stores
+    `plan["selected_fields"]` (sorted list or None) and passes it into
+    `_plan_matched`/`_plan_new`, which only populate `fill`/`conflicts`/new
+    product keys for selected fields. `apply_import_plan` gates quantity writes
+    on `qty_on_hand` being selected AND `overwrite_qty`, records `fields` in
+    the summary/audit, and only fill-empty updates existing target rows for
+    keys present in the new-product dict. CLI: `import-items` accepts
+    `--fields/--headings/--only` (`action="append"`), plus a `fields`
+    subcommand listing the mapping. GUI: six `field_vars` checkbuttons + `All
+    fields`/`Prices only` presets; `selected_import_fields()` returns sorted
+    keys or None (all); `set_import_fields()` handles programmatic/heading
+    selections; `apply_import()` re-previews automatically if the ticked
+    selection differs from the stored plan. New-item rows created under a
+    restricted selection contain only those fields (other columns default,
+    lookup_status not_found unless title selected); use `--no-new` when only
+    updating existing prices.
+11. **GUI**: Tkinter style "clam", light macOS-ish palette; mapping table
     double-click opens `open_mapping_dialog(category)`; programmatic
     `set_mapping_entry` drives the same save path; static testable methods
     `reload_export_preview`, `generate_export`, `add_import_files`,
     `preview_import`, `apply_import` avoid dialogs. Import preview uses files
     selected for items; non-item files are imported into staging and logged.
-11. **Target database**: default `mapping.data.target_label` / GUI combobox
+12. **Target database**: default `mapping.data.target_label` / GUI combobox
     (existing labels + `copos-import`). `apply_import_plan` creates the target
     DB lazily only when new items are actually added; an existing target row
     is filled-empty only, never overwritten.
@@ -117,17 +138,24 @@ templates (no CoPOS source/binaries are included here):
   ("≤" glyph width), crowded preview columns, long summary line overflow.
   Fixed by shortening header subtitle, widening mapping code column to 135px,
   widening import preview columns/action to 240px, setting summary
-  `wraplength=1140`, re-labelling "CoPOS code (max 8)". Re-verify after any
-  layout change via `/tmp` screenshot recipe (ffmpeg x11grab crop to
-  `winfo_rootx/rooty/width/height`).
+  `wraplength=1140`, re-labelling "CoPOS code (max 8)". The Import tab gained
+  the field-selection row (six checkboxes + All fields / Prices only presets +
+  heading hint line); re-checked via Xvfb screenshot with Prices-only ticked:
+  all controls visible/aligned, no overlap, preview table scrolls horizontally.
+  Re-verify after any layout change via `/tmp` screenshot recipe (ffmpeg
+  x11grab crop to `winfo_rootx/rooty/width/height`).
 - Sim: dark CRT theme verified — main menu, register, items table readable,
   no clipping (the "X" in the center of captures is the X11 mouse cursor, not
   a widget).
 
 ## Verification status
 
-- `python3 -m unittest test_copos_bridge -v` — 22 tests, pass
-  (`xvfb-run` for GUI smoke; headless skips just that test).
+- `python3 -m unittest test_copos_bridge -v` — 27 tests, pass
+  (`xvfb-run` for GUI smoke; headless skips just that test). New field-selection
+  tests cover heading resolution, price-only plan/apply/overwrite (including
+  qty untouched even with `--overwrite-qty` unless Qty is selected), qty-only
+  selection gating, CLI `fields`/`--fields`/`--headings`/unknown-heading
+  errors, and the GUI Prices-only flow + re-preview + no-fields error.
 - `python3 -m unittest test_integration_copos_sim -v` — 1 test, pass with
   sibling `../copos-sim`.
 - Real local catalog checked with
@@ -139,6 +167,20 @@ templates (no CoPOS source/binaries are included here):
   Xvfb.
 
 ## Operational pitfalls
+
+- **Field selection gates writes, not matching**: `--fields "Unit SRP"` still
+  matches every CoPOS row by canonical GTIN/alt code; non-selected fields are
+  simply absent from `fill`/`conflicts` and never written. New rows created
+  under a restricted selection only contain the selected fields (e.g. price-only
+  new rows have blank title and `lookup_status='not_found'`) — use
+  `--no-new` / untick *Create new items* if you only want to update existing
+  products. Selecting the Qty field alone does not write quantities until
+  `--overwrite-qty` (or *Overwrite quantities*) is also enabled; conversely
+  `--overwrite-qty` does nothing if Qty is not selected (or `fields` is all).
+  Empty selection (`--fields ""`, or no GUI checkboxes ticked) raises an error
+  rather than being treated as "all". GUI previews are tied to the ticked
+  fields: `apply_import` re-previews when the checkboxes changed since the last
+  preview.
 
 - **Run with barcode-inventory/desktop apps closed** before applying imports
   or counts; they hold WAL connections. The SQLite backup API handles WAL

@@ -585,6 +585,128 @@ def parse_copos_counts_file(path: str) -> tuple[list[dict], str]:
 # ---------------------------------------------------------------------------
 # Import planning against local catalog
 # ---------------------------------------------------------------------------
+# Importable local fields, the CoPOS column headings that feed them, and the
+# local SQLite columns they write.  Used for heading/field-only imports
+# (`--fields "Unit SRP"` / GUI checkboxes) so a user can, for example, populate
+# only prices and leave every other column alone.
+FIELD_SPECS = {
+    "title": {
+        "label": "Title (Description)",
+        "gui_label": "Title",
+        "headings": ["Description", "Item Description"],
+        "aliases": ["title", "description", "name", "product name"],
+        "columns": ["title"],
+    },
+    "brand": {
+        "label": "Brand (Brand Code)",
+        "gui_label": "Brand",
+        "headings": ["Brand Code", "Brand", "Brand Name"],
+        "aliases": ["brand", "brand code", "brand name"],
+        "columns": ["brand"],
+    },
+    "category": {
+        "label": "Category (Item Category Code)",
+        "gui_label": "Category",
+        "headings": ["Item Category Code", "Category", "CoPOS Category", "Vendor's Category"],
+        "aliases": ["category", "item category code", "item category", "copos category",
+                    "vendor category", "vendor's category"],
+        "columns": ["category"],
+    },
+    "size": {
+        "label": "Size (Pack Size)",
+        "gui_label": "Size",
+        "headings": ["Pack Size", "Size", "Pack"],
+        "aliases": ["size", "pack size", "pack"],
+        "columns": ["size"],
+    },
+    "price": {
+        "label": "Price (SRP)",
+        "gui_label": "Price",
+        "headings": ["Unit SRP", "SRP", "MSRP", "Retail Price", "Unit Price", "Price"],
+        "aliases": ["price", "prices", "srp", "unit srp", "msrp", "retail", "retail price",
+                    "unit price"],
+        "columns": ["lowest_price", "highest_price"],
+    },
+    "qty_on_hand": {
+        "label": "Quantity on hand (QOH)",
+        "gui_label": "Qty",
+        "headings": ["Inventory QOH", "QOH", "Quantity on Hand", "Quantity"],
+        "aliases": ["qty", "qty_on_hand", "quantity", "quantity_on_hand", "on hand",
+                    "qoh", "inventory qoh", "quantity on hand"],
+        "columns": ["quantity_on_hand"],
+    },
+}
+ALL_IMPORT_FIELDS = list(FIELD_SPECS)
+
+
+def _norm_field_token(value) -> str:
+    return re.sub(r"\s+", " ", str(value or "").strip().lower())
+
+
+def resolve_field_selection(values) -> list[str] | None:
+    """Resolve local field names or CoPOS column headings to canonical keys.
+
+    ``None`` or ``"all"`` means every field (returns ``None``).  Accepts a
+    string (comma-separated), a list/tuple/set, or repeated values; matching is
+    case-insensitive over field keys, labels, aliases and CoPOS headings
+    (e.g. ``"Unit SRP"`` -> ``"price"``).  Raises ``ValueError`` for unknown
+    tokens or an explicitly empty selection.
+    """
+    if values is None:
+        return None
+    raw_items: list[str] = []
+    if isinstance(values, str):
+        values = [values]
+    for v in values:
+        if v is None:
+            continue
+        for part in str(v).split(","):
+            part = part.strip()
+            if part:
+                raw_items.append(part)
+    if not raw_items:
+        raise ValueError("No import fields selected — choose at least one field "
+                         "(or 'all').")
+    lookup: dict[str, str] = {}
+    for key, spec in FIELD_SPECS.items():
+        tokens = [key, spec["label"], spec.get("gui_label", ""),
+                  *spec.get("headings", []), *spec.get("aliases", [])]
+        for tok in tokens:
+            n = _norm_field_token(tok)
+            if n:
+                lookup.setdefault(n, key)
+    if any(_norm_field_token(x) in ("all", "all fields", "*") for x in raw_items):
+        return None
+    selected: set[str] = set()
+    unknown: list[str] = []
+    for raw in raw_items:
+        key = lookup.get(_norm_field_token(raw))
+        if key:
+            selected.add(key)
+        else:
+            unknown.append(raw)
+    if unknown:
+        valid = "; ".join(
+            f"{k} = {', '.join(FIELD_SPECS[k]['headings'])}" for k in ALL_IMPORT_FIELDS)
+        raise ValueError(
+            f"Unknown import field(s): {', '.join(unknown)}. Valid fields/headings: {valid}")
+    return sorted(selected)
+
+
+def field_selection_label(selection) -> str:
+    if selection is None:
+        return "all fields"
+    return ", ".join(FIELD_SPECS.get(k, {}).get("label", k) for k in selection)
+
+
+def import_field_help_lines() -> list[str]:
+    return [
+        f"{k:<12} -> local {', '.join(spec['columns']):<28} CoPOS headings: "
+        f"{', '.join(spec['headings'])}"
+        for k, spec in FIELD_SPECS.items()
+    ]
+
+
 def _comparable_price(v) -> float | None:
     n = nz.parse_number(v)
     if n is None:
@@ -593,14 +715,20 @@ def _comparable_price(v) -> float | None:
 
 
 def build_import_plan(copos_items: list[dict], catalog: dict, mapping: MappingConfig,
-                      categories_by_code: dict | None = None) -> dict:
+                      categories_by_code: dict | None = None,
+                      fields=None) -> dict:
     """Match CoPOS items to local rows and compute a previewable change plan.
 
     Statuses per canonical key:
       matched      - local row found; changes = fill-empty / conflicts
       new          - no local row; would be created in the target database
       duplicate_copos - extra CoPOS rows sharing the same canonical GTIN
+
+    ``fields`` (field keys or CoPOS headings, e.g. ``["price"]`` or
+    ``["Unit SRP"]``) restricts the plan to those fields only; ``None`` means
+    all fields.  Matching still uses UPC/alt codes regardless of selection.
     """
+    selected_fields = resolve_field_selection(fields)
     mapping.ensure_categories(catalog["categories"])
     categories_by_code = categories_by_code or {}
     rev_cats = mapping.reverse_categories()
@@ -658,10 +786,12 @@ def build_import_plan(copos_items: list[dict], catalog: dict, mapping: MappingCo
             matches = sorted(matches, key=lambda r: (
                 r.get("qty", 0) > 0, bool(r.get("title")), r["source_db"] == mapping.data.get("target_label")))
             primary = matches[0]
-            entry = _plan_matched(best, primary, matches[1:], rev_cats, mapping, match_method)
+            entry = _plan_matched(best, primary, matches[1:], rev_cats, mapping,
+                                  match_method, selected_fields)
             entry["status"] = "matched"
         else:
-            entry = _plan_new(best, rev_cats, mapping, categories_by_code)
+            entry = _plan_new(best, rev_cats, mapping, categories_by_code,
+                              selected_fields)
             entry["status"] = "new"
         if duplicates:
             entry["duplicates_copos"] = [
@@ -681,7 +811,8 @@ def build_import_plan(copos_items: list[dict], catalog: dict, mapping: MappingCo
         counts["duplicate_copos"] += len(e.get("duplicates_copos", []))
     return {"entries": entries, "counts": counts,
             "local_rows": len(catalog["rows"]),
-            "local_categories": catalog["categories"]}
+            "local_categories": catalog["categories"],
+            "selected_fields": selected_fields}
 
 
 def _copos_category_local(code: str, rev_cats: dict[str, str],
@@ -699,7 +830,8 @@ def _copos_category_local(code: str, rev_cats: dict[str, str],
 
 def _plan_matched(it: dict, local: dict, other_matches: list[dict],
                   rev_cats: dict[str, str], mapping: MappingConfig,
-                  match_method: str) -> dict:
+                  match_method: str, fields: list[str] | None = None) -> dict:
+    selected = set(fields) if fields is not None else set(ALL_IMPORT_FIELDS)
     cat_local, cat_mapped = _copos_category_local(it.get("category_code", ""), rev_cats,
                                                  {})
     copos_brand = nz.clean_text(it.get("brand_code", ""))
@@ -712,16 +844,19 @@ def _plan_matched(it: dict, local: dict, other_matches: list[dict],
     local_category = nz.clean_text(local.get("category", ""))
     local_size = nz.clean_size(local.get("size", ""))
 
-    # candidate fields: our_column -> (local_value, copos_value)
-    candidates = {
-        "title": (local_title, copos_title),
-        "category": (local_category, cat_local if cat_mapped else ""),
-        "size": (local_size, copos_size),
-        "price": (local_price, copos_price),
-    }
+    # candidate fields: our logical field -> (local_value, copos_value)
+    candidates = {}
+    if "title" in selected:
+        candidates["title"] = (local_title, copos_title)
+    if "category" in selected:
+        candidates["category"] = (local_category, cat_local if cat_mapped else "")
+    if "size" in selected:
+        candidates["size"] = (local_size, copos_size)
+    if "price" in selected:
+        candidates["price"] = (local_price, copos_price)
     fill: dict = {}
     conflicts: list[dict] = []
-    if not local_brand and copos_brand:
+    if "brand" in selected and not local_brand and copos_brand:
         fill["brand"] = copos_brand
     for fieldname, (ours, theirs) in candidates.items():
         theirs_norm = nz.clean_text(theirs) if isinstance(theirs, str) else theirs
@@ -758,7 +893,9 @@ def _plan_matched(it: dict, local: dict, other_matches: list[dict],
 
 
 def _plan_new(it: dict, rev_cats: dict[str, str], mapping: MappingConfig,
-              categories_by_code: dict | None = None) -> dict:
+              categories_by_code: dict | None = None,
+              fields: list[str] | None = None) -> dict:
+    selected = set(fields) if fields is not None else set(ALL_IMPORT_FIELDS)
     cat_local, cat_mapped = _copos_category_local(
         it.get("category_code", ""), rev_cats, categories_by_code or {})
     title = nz.clean_text(it.get("description", ""))
@@ -766,18 +903,22 @@ def _plan_new(it: dict, rev_cats: dict[str, str], mapping: MappingConfig,
     qty = it.get("qty_on_hand") or 0
     # New-product UPC: strip pack suffix; keep PLU notation for non-GTIN codes.
     upc = nz.display_upc(it["item_code"])
-    product = {
-        "upc": upc,
-        "title": title,
-        "brand": nz.clean_text(it.get("brand_code", "")),
-        "category": cat_local,
-        "size": nz.clean_size(it.get("pack_size", "")),
-        "lowest_price": price,
-        "highest_price": price,
-        "quantity_on_hand": int(qty) if qty and qty > 0 else 0,
-        "lookup_status": "found" if title else "not_found",
-        "lookup_sources": "copos",
-    }
+    product: dict = {"upc": upc}
+    if "title" in selected:
+        product["title"] = title
+    if "brand" in selected:
+        product["brand"] = nz.clean_text(it.get("brand_code", ""))
+    if "category" in selected:
+        product["category"] = cat_local
+    if "size" in selected:
+        product["size"] = nz.clean_size(it.get("pack_size", ""))
+    if "price" in selected:
+        product["lowest_price"] = price
+        product["highest_price"] = price
+    if "qty_on_hand" in selected:
+        product["quantity_on_hand"] = int(qty) if qty and qty > 0 else 0
+    product["lookup_status"] = "found" if ("title" in selected and title) else "not_found"
+    product["lookup_sources"] = "copos"
     return {
         "canonical_key": it["canonical_key"],
         "item_code": it["item_code"],
@@ -839,9 +980,14 @@ def apply_import_plan(plan: dict, barcode_dir: str,
       ``overwrite`` differing title/brand/category/size/prices are replaced
       with CoPOS values.
     * quantities are never changed unless ``overwrite_qty`` is set (and even
-      then only when CoPOS supplied a QOH value).
+      then only when CoPOS supplied a QOH value and ``qty_on_hand`` is in the
+      plan's selected fields — ``plan['selected_fields']`` is ``None`` when
+      all fields were selected).
+    * field-restricted plans (built with ``fields=``/CoPOS headings) only ever
+      touch the selected fields, for matched rows and for created new rows.
     * new items are inserted into the target labeled database (created on
-      demand, matching the barcode-inventory schema).
+      demand, matching the barcode-inventory schema); an existing target row
+      is only filled-empty for fields present in the plan.
     """
     mapping = mapping or MappingConfig()
     barcode_dir = os.path.abspath(barcode_dir)
@@ -849,11 +995,24 @@ def apply_import_plan(plan: dict, barcode_dir: str,
     target_path = os.path.join(barcode_dir, _slug(target_label) + ".db")
     ts = now_iso()
     today = ts[:10]
+    selected_fields = plan.get("selected_fields")  # None => all fields
+    qty_allowed = selected_fields is None or "qty_on_hand" in selected_fields
+
+    def _would_change_matched(e: dict) -> bool:
+        if e["status"] != "matched":
+            return False
+        if e.get("fill"):
+            return True
+        if overwrite and e.get("conflicts"):
+            return True
+        if (overwrite_qty and qty_allowed and e.get("copos")
+                and e["copos"].get("qty_on_hand") is not None):
+            return True
+        return False
 
     touched_files = set()
     for e in plan["entries"]:
-        if e["status"] == "matched" and (e.get("fill") or overwrite
-                                         or (overwrite_qty and e.get("copos")) or e.get("conflicts")):
+        if _would_change_matched(e):
             touched_files.add(e["local"]["file"])
         elif e["status"] == "new" and apply_new and e.get("fill", {}).get("upc"):
             touched_files.add(target_path)
@@ -866,7 +1025,7 @@ def apply_import_plan(plan: dict, barcode_dir: str,
                "conflicts": sum(len(e.get("conflicts", [])) for e in plan["entries"]
                                 if e["status"] == "matched"),
                "duplicates_copos": 0, "backup_dir": backup, "target_db": target_path,
-               "items": []}
+               "fields": selected_fields, "items": []}
     conns: dict[str, sqlite3.Connection] = {}
 
     def conn_for(path: str) -> sqlite3.Connection:
@@ -885,7 +1044,7 @@ def apply_import_plan(plan: dict, barcode_dir: str,
                 if overwrite:
                     for c in e.get("conflicts", []):
                         fields[c["field"]] = c["copos"]
-                if overwrite_qty and copos and copos.get("qty_on_hand") is not None:
+                if overwrite_qty and qty_allowed and copos and copos.get("qty_on_hand") is not None:
                     fields["quantity_on_hand"] = int(copos.get("qty_on_hand") or 0)
                 if "price" in fields:
                     price_val = fields.pop("price")
@@ -939,13 +1098,14 @@ def apply_import_plan(plan: dict, barcode_dir: str,
                 cols = {r["name"] for r in c.execute("PRAGMA table_info(products)").fetchall()}
                 existing = c.execute("SELECT * FROM products WHERE upc=?", (upc,)).fetchone()
                 if existing:
-                    # never clobber an existing target row silently: fill-empty only
+                    # never clobber an existing target row silently: fill-empty
+                    # only, and only for fields present in this plan selection.
                     sets, vals, changed = [], [], []
                     for k in ("title", "brand", "category", "size"):
-                        if k in cols and p.get(k) and not existing[k]:
+                        if k in p and k in cols and p.get(k) and not existing[k]:
                             sets.append(f"{k}=?"); vals.append(p[k]); changed.append(k)
                     for k in ("lowest_price", "highest_price"):
-                        if k in cols and p.get(k) is not None and existing[k] in (None, 0, ""):
+                        if k in p and k in cols and p.get(k) is not None and existing[k] in (None, 0, ""):
                             sets.append(f"{k}=?"); vals.append(p[k]); changed.append(k)
                     if changed:
                         if "updated_at" in cols:
@@ -988,8 +1148,9 @@ def apply_import_plan(plan: dict, barcode_dir: str,
         summary["entries"] = len(plan["entries"])
         summary["source"] = "copos"
         store.audit("import", "apply", summary["target_db"],
-                    json.dumps({k: summary[k] for k in ("added", "updated", "skipped",
-                                                        "conflicts", "duplicates_copos")}))
+                    json.dumps({"fields": summary.get("fields"),
+                                **{k: summary[k] for k in ("added", "updated", "skipped",
+                                                           "conflicts", "duplicates_copos")}}))
     return summary
 
 

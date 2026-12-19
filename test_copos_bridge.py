@@ -796,6 +796,205 @@ class ImportPlanTests(unittest.TestCase):
         finally:
             store.close()
 
+    def test_field_selection_resolution(self):
+        self.assertIsNone(tr.resolve_field_selection(None))
+        self.assertIsNone(tr.resolve_field_selection("all"))
+        self.assertIsNone(tr.resolve_field_selection(["all fields"]))
+        self.assertEqual(tr.resolve_field_selection("price"), ["price"])
+        self.assertEqual(tr.resolve_field_selection("Unit SRP"), ["price"])
+        self.assertEqual(tr.resolve_field_selection(["Unit SRP"]), ["price"])
+        self.assertEqual(tr.resolve_field_selection("Unit SRP, Description"), ["price", "title"])
+        self.assertEqual(tr.resolve_field_selection(["price", "qty_on_hand", "Unit SRP"]),
+                         ["price", "qty_on_hand"])
+        self.assertEqual(tr.resolve_field_selection(["Inventory QOH"]), ["qty_on_hand"])
+        self.assertEqual(tr.resolve_field_selection(["Category"]), ["category"])
+        self.assertEqual(tr.resolve_field_selection(["Brand Code", "Pack Size"]), ["brand", "size"])
+        self.assertEqual(tr.resolve_field_selection(["item category code", "Unit SRP"]),
+                         ["category", "price"])
+        with self.assertRaises(ValueError):
+            tr.resolve_field_selection([])
+        with self.assertRaises(ValueError):
+            tr.resolve_field_selection(["Not A Field"])
+        with self.assertRaises(ValueError) as ctx:
+            tr.resolve_field_selection(["Unit SRP", "Bogus"])
+        self.assertIn("Unit SRP", str(ctx.exception))
+        self.assertEqual(tr.field_selection_label(None), "all fields")
+        self.assertEqual(tr.field_selection_label(["price"]), "Price (SRP)")
+        self.assertEqual(tr.field_selection_label(["price", "title"]),
+                         "Price (SRP), Title (Description)")
+        help_text = "\n".join(tr.import_field_help_lines())
+        for token in ("Unit SRP", "Inventory QOH", "lowest_price", "highest_price",
+                      "quantity_on_hand", "Brand Code"):
+            self.assertIn(token, help_text)
+
+    def test_price_only_plan_and_apply(self):
+        rows = tr.parse_copos_items_file(self.dirty_path)
+        plan = tr.build_import_plan(rows, self.catalog, self.mapping, fields=["Unit SRP"])
+        self.assertEqual(plan["selected_fields"], ["price"])
+        c = plan["counts"]
+        self.assertEqual(c["matched"], 3)
+        self.assertEqual(c["new"], 3)
+        self.assertEqual(c["conflicts"], 1)  # only the price conflict on A
+        self.assertEqual(c["duplicate_copos"], 1)
+        entries = {e["item_code"]: e for e in plan["entries"]}
+        a = entries["0" + A_CODE]
+        self.assertEqual(a["fill"], {})  # brand would be filled with all fields, not here
+        self.assertEqual([x["field"] for x in a["conflicts"]], ["price"])
+        b = entries[B_CODE]
+        self.assertEqual(b["fill"], {})
+        self.assertEqual(b["conflicts"], [])  # title conflict ignored (title not selected)
+        alt = entries["999000111222"]
+        self.assertEqual(alt["fill"], {"price": 1.49})
+        new = entries[".1002"]
+        self.assertEqual(new["fill"]["upc"], ".1002")
+        self.assertEqual(new["fill"]["lowest_price"], 8.99)
+        self.assertEqual(new["fill"]["highest_price"], 8.99)
+        self.assertEqual(new["fill"]["lookup_status"], "not_found")
+        self.assertEqual(new["fill"]["lookup_sources"], "copos")
+        for forbidden in ("title", "brand", "category", "size", "quantity_on_hand"):
+            self.assertNotIn(forbidden, new["fill"])
+
+        # snapshot helper for the local fixture after price-only apply
+        def snapshot(bdir):
+            c2 = sqlite3.connect(os.path.join(bdir, "chips.db"))
+            c2.row_factory = sqlite3.Row
+            out = {r["upc"]: dict(r) for r in c2.execute("SELECT * FROM products")}
+            c2.close()
+            return out
+
+        store = BridgeStore(self.store_path)
+        try:
+            bdir_p = os.path.join(self.tmp, "databases_price")
+            build_local_fixture(bdir_p)
+            mapping_p = tr.MappingConfig(self.mapping_path)
+            cat_p = tr.load_local_catalog(bdir_p)
+            plan_p = tr.build_import_plan(rows, cat_p, mapping_p, fields=["Unit SRP"])
+            res = tr.apply_import_plan(plan_p, bdir_p, target_label="copos-price",
+                                       mapping=mapping_p, store=store)
+            self.assertEqual(res["added"], 3)
+            self.assertEqual(res["updated"], 1)  # only .1001 price fill
+            self.assertEqual(res["conflicts"], 1)
+            self.assertEqual(res["fields"], ["price"])
+            snap = snapshot(bdir_p)
+            self.assertEqual(snap[A_CODE]["brand"], "")           # brand not selected
+            self.assertEqual(snap[A_CODE]["lowest_price"], 7.99)   # price conflict not overwritten
+            self.assertEqual(snap[A_CODE]["quantity_on_hand"], 24)
+            self.assertEqual(snap[B_CODE]["title"], "Late July Sea Salt Tortilla Chips 8 oz")
+            self.assertEqual(snap[B_CODE]["brand"], "Late July")
+            self.assertEqual(snap[".1001"]["lowest_price"], 1.49)
+            self.assertEqual(snap[".1001"]["highest_price"], 1.49)
+            self.assertEqual(snap[".1001"]["category"], "Bulk Foods")
+            # new rows only contain the selected fields (+upc lookup status/source)
+            target_db = os.path.join(bdir_p, "copos-price.db")
+            tc = sqlite3.connect(target_db)
+            tc.row_factory = sqlite3.Row
+            trow = tc.execute("SELECT * FROM products WHERE upc=?", (".1002",)).fetchone()
+            self.assertIsNotNone(trow)
+            self.assertEqual(trow["lowest_price"], 8.99)
+            self.assertEqual(trow["highest_price"], 8.99)
+            self.assertEqual(trow["title"], "")
+            self.assertEqual(trow["brand"], "")
+            self.assertEqual(trow["category"], "")
+            self.assertEqual(trow["size"], "")
+            self.assertEqual(trow["quantity_on_hand"], 0)
+            self.assertEqual(trow["lookup_status"], "not_found")
+            self.assertEqual(trow["lookup_sources"], "copos")
+            tc.close()
+            self.assertEqual(len(store.links()), 6)
+
+            # overwrite price only: price conflicts replaced, qty untouched despite
+            # overwrite_qty because qty_on_hand is not a selected field.
+            bdir_p2 = os.path.join(self.tmp, "databases_price_overwrite")
+            build_local_fixture(bdir_p2)
+            cat_p2 = tr.load_local_catalog(bdir_p2)
+            plan_p2 = tr.build_import_plan(rows, cat_p2, mapping_p, fields=["price"])
+            res2 = tr.apply_import_plan(plan_p2, bdir_p2, target_label="copos-price",
+                                        mapping=mapping_p, overwrite=True,
+                                        overwrite_qty=True, store=store)
+            snap2 = snapshot(bdir_p2)
+            self.assertEqual(snap2[A_CODE]["lowest_price"], 8.49)
+            self.assertEqual(snap2[A_CODE]["highest_price"], 8.49)
+            self.assertEqual(snap2[A_CODE]["brand"], "")
+            self.assertEqual(snap2[A_CODE]["quantity_on_hand"], 24)  # qty not selected
+            self.assertEqual(snap2[B_CODE]["title"], "Late July Sea Salt Tortilla Chips 8 oz")
+            self.assertEqual(snap2[B_CODE]["quantity_on_hand"], 12)
+            self.assertEqual(snap2[".1001"]["lowest_price"], 1.49)
+            self.assertEqual(snap2[".1001"]["quantity_on_hand"], 30)
+            self.assertEqual(res2["fields"], ["price"])
+        finally:
+            store.close()
+
+    def test_qty_only_selection(self):
+        rows = tr.parse_copos_items_file(self.dirty_path)
+        store = BridgeStore(self.store_path)
+        try:
+            plan = tr.build_import_plan(rows, self.catalog, self.mapping,
+                                        fields=["Inventory QOH"])
+            self.assertEqual(plan["selected_fields"], ["qty_on_hand"])
+            c = plan["counts"]
+            self.assertEqual(c["conflicts"], 0)  # no other field is compared
+            entries = {e["item_code"]: e for e in plan["entries"]}
+            for code in ("0" + A_CODE, B_CODE, "999000111222"):
+                self.assertEqual(entries[code]["fill"], {})
+                self.assertEqual(entries[code]["conflicts"], [])
+            new = entries[".1002"]
+            self.assertEqual(set(new["fill"]), {"upc", "quantity_on_hand",
+                                                "lookup_status", "lookup_sources"})
+            self.assertEqual(new["fill"]["quantity_on_hand"], 4)
+            self.assertEqual(entries["LOCAL-777"]["fill"]["quantity_on_hand"], 0)
+
+            # without overwrite_qty: no existing rows change, new rows created
+            bdir_q = os.path.join(self.tmp, "databases_qty_noflag")
+            build_local_fixture(bdir_q)
+            cat_q = tr.load_local_catalog(bdir_q)
+            plan_q = tr.build_import_plan(rows, cat_q, self.mapping, fields=["qty"])
+            res = tr.apply_import_plan(plan_q, bdir_q, target_label="copos-qty",
+                                       mapping=self.mapping, store=store)
+            self.assertEqual(res["added"], 3)
+            self.assertEqual(res["updated"], 0)
+            self.assertEqual(res["skipped"], 3)
+            c2 = sqlite3.connect(os.path.join(bdir_q, "chips.db"))
+            c2.row_factory = sqlite3.Row
+            self.assertEqual(c2.execute("SELECT quantity_on_hand FROM products WHERE upc=?",
+                                        (A_CODE,)).fetchone()[0], 24)
+            self.assertEqual(c2.execute("SELECT brand FROM products WHERE upc=?",
+                                        (A_CODE,)).fetchone()[0], "")
+            c2.close()
+            tc = sqlite3.connect(os.path.join(bdir_q, "copos-qty.db"))
+            tc.row_factory = sqlite3.Row
+            trow = tc.execute("SELECT * FROM products WHERE upc=?", (".1002",)).fetchone()
+            self.assertEqual(trow["quantity_on_hand"], 4)
+            self.assertEqual(trow["title"], "")
+            self.assertEqual(trow["lowest_price"], None)
+            tc.close()
+
+            # with overwrite_qty: quantities applied, everything else still untouched
+            bdir_q2 = os.path.join(self.tmp, "databases_qty_flag")
+            build_local_fixture(bdir_q2)
+            cat_q2 = tr.load_local_catalog(bdir_q2)
+            plan_q2 = tr.build_import_plan(rows, cat_q2, self.mapping,
+                                           fields=["Inventory QOH"])
+            res2 = tr.apply_import_plan(plan_q2, bdir_q2, target_label="copos-qty",
+                                        mapping=self.mapping, overwrite_qty=True,
+                                        store=store)
+            self.assertEqual(res2["updated"], 3)
+            c3 = sqlite3.connect(os.path.join(bdir_q2, "chips.db"))
+            c3.row_factory = sqlite3.Row
+            a = c3.execute("SELECT * FROM products WHERE upc=?", (A_CODE,)).fetchone()
+            self.assertEqual(a["quantity_on_hand"], 5)
+            self.assertEqual(a["brand"], "")
+            self.assertEqual(a["title"], "Coca-Cola 12 Pack Cans 12 oz")
+            self.assertEqual(a["lowest_price"], 7.99)
+            b = c3.execute("SELECT * FROM products WHERE upc=?", (B_CODE,)).fetchone()
+            self.assertEqual(b["quantity_on_hand"], 40)
+            self.assertEqual(b["title"], "Late July Sea Salt Tortilla Chips 8 oz")
+            self.assertEqual(b["highest_price"], 5.29)
+            self.assertIsNone(b["lowest_price"])  # price field not selected
+            c3.close()
+            self.assertEqual(res2["fields"], ["qty_on_hand"])
+        finally:
+            store.close()
+
     def test_apply_without_new_and_plan_skips_clean(self):
         store = BridgeStore(self.store_path)
         try:
@@ -1000,6 +1199,75 @@ class CliTests(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn("Categories mapped", p.stdout)
 
+    def test_cli_field_selected_import_and_fields_list(self):
+        # `fields` subcommand documents supported keys/headings
+        p = self._run("fields")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        pout = p.stdout + (p.stderr or "")
+        self.assertIn("Unit SRP", pout)
+        self.assertIn("lowest_price", pout)
+        self.assertIn("Inventory QOH", pout)
+        self.assertIn("quantity_on_hand", pout)
+
+        dirty = os.path.join(self.tmp, "ITEMS001.TXT")
+        build_dirty_import_file(dirty)
+        # prices only, heading "Unit SRP", apply to a fresh target label
+        p = self._run("import-items", dirty, "--barcode-dir", self.bdir,
+                      "--mapping", self.mapping, "--fields", "Unit SRP",
+                      "--apply", "--target-label", "copos-price-cli")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("Fields: Price (SRP)", p.stdout)
+        self.assertIn("3 matched", p.stdout)
+        self.assertIn("1 field conflicts", p.stdout)
+        self.assertIn("Fields applied: Price (SRP)", p.stdout)
+        c = sqlite3.connect(os.path.join(self.bdir, "chips.db"))
+        c.row_factory = sqlite3.Row
+        a = c.execute("SELECT * FROM products WHERE upc=?", (A_CODE,)).fetchone()
+        self.assertEqual(a["brand"], "")                # brand not selected
+        self.assertEqual(a["lowest_price"], 7.99)       # price conflict not overwritten
+        self.assertEqual(a["quantity_on_hand"], 24)
+        self.assertEqual(a["title"], "Coca-Cola 12 Pack Cans 12 oz")
+        c2 = c.execute("SELECT * FROM products WHERE upc=?", (".1001",)).fetchone()
+        self.assertEqual(c2["lowest_price"], 1.49)
+        c.close()
+        tc = sqlite3.connect(os.path.join(self.bdir, "copos-price-cli.db"))
+        tc.row_factory = sqlite3.Row
+        trow = tc.execute("SELECT * FROM products WHERE upc=?", (".1002",)).fetchone()
+        self.assertIsNotNone(trow)
+        self.assertEqual(trow["title"], "")
+        self.assertEqual(trow["category"], "")
+        self.assertEqual(trow["lowest_price"], 8.99)
+        self.assertEqual(trow["lookup_status"], "not_found")
+        tc.close()
+
+        # second fresh catalog: --headings alias, overwrite prices only, no new items;
+        # --overwrite-qty must NOT change quantities because qty_on_hand isn't selected.
+        bdir2 = os.path.join(self.tmp, "databases_cli2")
+        build_local_fixture(bdir2)
+        p = self._run("import-items", dirty, "--barcode-dir", bdir2,
+                      "--mapping", self.mapping, "--headings", "Unit SRP",
+                      "--overwrite", "--overwrite-qty", "--no-new", "--apply")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("Fields applied: Price (SRP)", p.stdout)
+        c = sqlite3.connect(os.path.join(bdir2, "chips.db"))
+        c.row_factory = sqlite3.Row
+        a = c.execute("SELECT * FROM products WHERE upc=?", (A_CODE,)).fetchone()
+        self.assertEqual(a["lowest_price"], 8.49)
+        self.assertEqual(a["highest_price"], 8.49)
+        self.assertEqual(a["brand"], "")
+        self.assertEqual(a["quantity_on_hand"], 24)
+        b = c.execute("SELECT * FROM products WHERE upc=?", (B_CODE,)).fetchone()
+        self.assertEqual(b["title"], "Late July Sea Salt Tortilla Chips 8 oz")
+        self.assertEqual(b["quantity_on_hand"], 12)
+        c.close()
+        self.assertFalse(os.path.exists(os.path.join(bdir2, "copos-import.db")))
+
+        # unknown heading is rejected before any plan/apply
+        p = self._run("import-items", dirty, "--barcode-dir", self.bdir,
+                      "--fields", "Bogus Heading")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("Unknown import field", p.stdout + p.stderr)
+
     def test_cli_import_items_preview_apply_and_counts(self):
         dirty = os.path.join(self.tmp, "ITEMS001.TXT")
         build_dirty_import_file(dirty)
@@ -1140,6 +1408,76 @@ class GuiTests(unittest.TestCase):
             app.clear_import_files()
             self.assertEqual(app.import_files, [])
             self.assertEqual(app.import_tree.get_children(), ())
+        finally:
+            app._on_close()
+
+    def test_gui_field_selection_prices_only(self):
+        import bridge_app
+        app = bridge_app.BridgeApp(barcode_dir=self.bdir, mapping_path=self.mapping,
+                                   store_path=self.store)
+        try:
+            self._pump(app)
+            # defaults: all field checkboxes ticked => None (all fields)
+            self.assertIsNone(app.selected_import_fields())
+            app.add_import_files([self.import_file])
+            # choose Price only (accepts heading too)
+            app.set_import_fields(["Unit SRP"])
+            self.assertEqual(app.selected_import_fields(), ["price"])
+            self.assertTrue(app.field_vars["price"].get())
+            self.assertFalse(app.field_vars["title"].get())
+            plan = app.preview_import()
+            self._pump(app)
+            self.assertIsNotNone(plan)
+            self.assertEqual(plan["selected_fields"], ["price"])
+            self.assertEqual(plan["counts"]["conflicts"], 1)  # price conflict only
+            self.assertIn("Price (SRP)", app.import_log_status.cget("text"))
+            self.assertEqual(len(app.import_tree.get_children()), 6)
+            app.target_var.set("copos-gui-price")
+            res = app.apply_import()
+            self._pump(app)
+            self.assertNotIn("error", res)
+            self.assertEqual(res["fields"], ["price"])
+            self.assertEqual(res["added"], 3)
+            self.assertEqual(res["updated"], 1)
+            c = sqlite3.connect(os.path.join(self.bdir, "chips.db"))
+            c.row_factory = sqlite3.Row
+            a = c.execute("SELECT * FROM products WHERE upc=?", (A_CODE,)).fetchone()
+            self.assertEqual(a["brand"], "")              # brand not selected
+            self.assertEqual(a["lowest_price"], 7.99)
+            self.assertEqual(a["quantity_on_hand"], 24)
+            c2 = c.execute("SELECT * FROM products WHERE upc=?", (".1001",)).fetchone()
+            self.assertEqual(c2["lowest_price"], 1.49)
+            c.close()
+            tc = sqlite3.connect(os.path.join(self.bdir, "copos-gui-price.db"))
+            tc.row_factory = sqlite3.Row
+            trow = tc.execute("SELECT * FROM products WHERE upc=?", (".1002",)).fetchone()
+            self.assertIsNotNone(trow)
+            self.assertEqual(trow["lowest_price"], 8.99)
+            self.assertEqual(trow["title"], "")
+            tc.close()
+            self.assertIn("Fields applied: Price (SRP)",
+                          app.log_text.get("1.0", "end"))
+
+            # preset buttons: Prices only / All fields
+            app._select_prices_only()
+            self.assertEqual(app.selected_import_fields(), ["price"])
+            app._select_all_fields()
+            self.assertIsNone(app.selected_import_fields())
+            # previewing again with all fields shows both conflicts
+            plan_all = app.preview_import()
+            self._pump(app)
+            self.assertIsNone(plan_all["selected_fields"])
+            self.assertEqual(plan_all["counts"]["conflicts"], 2)
+
+            # no field ticked: preview/apply refuse cleanly
+            for var in app.field_vars.values():
+                var.set(False)
+            with self.assertRaises(ValueError):
+                app.selected_import_fields()
+            self.assertIsNone(app.preview_import())
+            self.assertIn("Select at least one field", app.log_text.get("1.0", "end"))
+            err = app.apply_import()
+            self.assertIn("error", err)
         finally:
             app._on_close()
 

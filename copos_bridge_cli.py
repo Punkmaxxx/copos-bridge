@@ -93,11 +93,30 @@ def cmd_classify(args) -> int:
     return 0
 
 
+def cmd_fields(args) -> int:
+    print("Importable fields (field key -> local column(s) <- CoPOS headings):")
+    for line in tr.import_field_help_lines():
+        print("  " + line)
+    print('\nUse with: import-items FILE... --fields "Unit SRP" [--overwrite] [--apply]')
+    print('Field selection accepts field keys, aliases or CoPOS column headings,')
+    print('comma-separated and/or repeated (--fields "price,title" --fields "Unit SRP").')
+    print('"all" (or omitting --fields) imports every field. Matching always uses')
+    print('UPC/alt codes; only the selected fields are filled/compared/applied.')
+    return 0
+
+
 def cmd_import_items(args) -> int:
     bdir = _barcode_dir(args)
     store = _store(args)
     mapping = tr.MappingConfig(args.mapping or tr.default_mapping_path())
     try:
+        try:
+            selected_fields = tr.resolve_field_selection(args.fields)
+        except ValueError as exc:
+            print(f"ERROR: {exc}")
+            return 2
+        if args.fields is not None:
+            print(f"Fields: {tr.field_selection_label(selected_fields)}")
         for path in args.files:
             kind = fmt.detect_kind(path)
             print(f"Importing {os.path.basename(path)} (detected: {kind})")
@@ -124,7 +143,8 @@ def cmd_import_items(args) -> int:
         plan_input = [_store_row_to_item(r) for r in staged]
         cat = tr.load_local_catalog(bdir)
         cats_by_code = {c["code"]: dict(c) for c in store.categories()}
-        plan = tr.build_import_plan(plan_input, cat, mapping, cats_by_code)
+        plan = tr.build_import_plan(plan_input, cat, mapping, cats_by_code,
+                                    fields=selected_fields)
         c = plan["counts"]
         print(f"Plan: {c['matched']} matched, {c['new']} new, "
               f"{c['conflicts']} field conflicts, {c['duplicate_copos']} CoPOS duplicates")
@@ -151,6 +171,7 @@ def cmd_import_items(args) -> int:
             print(f"Applied: {res['added']} added, {res['updated']} updated, "
                   f"{res['skipped']} skipped, {res['conflicts']} conflicts, "
                   f"{res['duplicates_copos']} CoPOS duplicates")
+            print(f"Fields applied: {tr.field_selection_label(res.get('fields'))}")
             print(f"Backup: {res['backup_dir']}")
             print(f"Target database: {res['target_db']}")
             if args.json:
@@ -297,15 +318,34 @@ def main(argv=None) -> int:
     sp.add_argument("files", nargs="+")
     sp.set_defaults(func=cmd_classify)
 
-    sp = sub.add_parser("import-items", help="import CoPOS item/template files and preview or apply the merge")
+    sp = sub.add_parser(
+        "import-items",
+        help="import CoPOS item/template files and preview or apply the merge",
+        epilog=("Available fields / CoPOS headings:\n  "
+                + "\n  ".join(tr.import_field_help_lines())
+                + '\n\nExamples:\n'
+                  '  # only fill/compare prices using the CoPOS "Unit SRP" heading\n'
+                  '  copos_bridge_cli.py import-items ITEMS001.TXT --fields "Unit SRP"\n'
+                  '  # apply prices only, overwriting existing prices, no new items\n'
+                  '  copos_bridge_cli.py import-items ITEMS001.TXT --fields price --overwrite --no-new --apply\n'
+                  '  # headings can be comma-separated or repeated\n'
+                  '  copos_bridge_cli.py import-items ITEMS001.TXT --headings "Description,Unit SRP"\n'),
+        formatter_class=argparse.RawDescriptionHelpFormatter)
     common(sp)
     sp.add_argument("files", nargs="+")
+    sp.add_argument("--fields", "--headings", "--only", dest="fields", action="append",
+                    metavar="FIELD[,FIELD...]",
+                    help="only import these fields/CoPOS headings (comma-separated or repeated; "
+                         "'all' = everything, default)")
     sp.add_argument("--apply", action="store_true", help="write changes to local databases (backed up)")
     sp.add_argument("--target-label", default=None, help="database label for new items (default copos-import)")
     sp.add_argument("--overwrite", action="store_true", help="replace differing existing fields")
     sp.add_argument("--overwrite-qty", action="store_true", help="also apply CoPOS on-hand quantities")
     sp.add_argument("--no-new", action="store_true", help="do not create new items")
     sp.set_defaults(func=cmd_import_items)
+
+    sp = sub.add_parser("fields", help="list importable fields and CoPOS column headings")
+    sp.set_defaults(func=cmd_fields)
 
     sp = sub.add_parser("import-tlog", help="import transaction log files (txMMDDYY.TXT)")
     common(sp)
