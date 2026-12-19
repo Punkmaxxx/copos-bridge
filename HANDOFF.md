@@ -38,6 +38,21 @@ Everything is stdlib-only Python 3.10+; runtime data is git-ignored.
   quantity overwrites on current-schema DBs preserves back stock and recomputes
   shelf stock to equal `quantity_on_hand`; new rows get `shelf_stock=qty`,
   `back_stock=0` (verified with scratch round-trip `SPLIT_OK`).
+- **Web version (2026-12-19):** bridge also runs in the
+  `spoilage-tracker/web` Worker/D1 site at
+  `https://spoiled-rotten.date/co-pos/bridge/` (portal `/co-pos/`). Exports the
+  cloud Barcode Inventory catalog (database picker, editable mapping persisted
+  per browser, ITMCAT/ITEMS/IPTMP/manifest + ZIP); imports CoPOS 4.1 `.xlsx` /
+  ITEMS / IPTMP price rows / counts with field checkboxes (`Prices only`, all
+  fields), overwrite/qty/no-new switches, local preview plan, batched safe
+  apply and counts preserve shelf/back split. Browser-verified on disposable D1
+  (export generation/ZIP download; item import plan; prices-only overwrite
+  6.49; new target DB creation as admin; counts 8→9 with shelf/back 7/2;
+  unknown count not found). Web limits: no TLOG/sale-file/movement import,
+  category writes to inventory, live CoPOS sync; new DB creation requires
+  admin. Web tests `npm test` 49/49 include shared codec coverage
+  (`tests/copos.test.mjs`). Desktop suite unchanged at 29 (2 GUI skips; 31 with
+  display) + integration 1. See `spoilage-tracker/web/README.md` → "CoPOS area".
 - Latest local real-catalog dry run: 1,200 products → 1,197 CoPOS items / 38
   categories / 162 priced rows (read-only; output to `/tmp`). Production
   barcode-inventory schema migration `0008_product_fields.sql` is applied.

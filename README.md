@@ -28,6 +28,31 @@ sibling apps. Desktop GUI (`bridge_app.py`) and terminal CLI
 > It contains no CoPOS code/binaries and is not affiliated with CoPOS. See
 > `HANDOFF.md` for the format references used.
 
+## Web version
+
+A cloud sibling lives in `spoilage-tracker/web` at
+**https://spoiled-rotten.date/co-pos/bridge/** (portal `/co-pos/`):
+
+- **Export → CoPOS** — read the cloud Barcode Inventory catalog (same D1
+  databases as `/inventory/`), pick database subsets, edit the category mapping
+  table, generate `ITMCAT.TXT`, `ITEMS###.TXT`, `IPTMP###.TXT` and
+  `manifest.json`, download individually or as a ZIP; duplicate GTINs merge
+  across selected databases.
+- **Import ← CoPOS** — browser-parsed CoPOS 4.1 `.xlsx`, `ITEMS###.TXT`,
+  `IPTMP###.TXT` (price rows), counts (`INYYYYMM.TXT`) and reference
+  ITMCAT/location files. Field/heading checkboxes (Title, Brand, Category,
+  Size, Price, Qty; presets `All fields` / `Prices only`), overwrite / qty
+  overwrite / no-new-item switches, target DB or new DB label, local preview
+  of matched/new/conflicts/duplicate CoPOS rows, then batched safe apply via
+  the Worker API using the shared catalog and field-update metadata. Counts
+  compare/apply preserve the shelf/back stock split and report unknown codes.
+- **Limits** — TLOG/sale-file/movement import, category writes back to
+  inventory, live CoPOS terminal sync and creating a new target DB as
+  non-admin are not supported in the web bridge; the local SQLite/CoPOS-file
+  path remains this desktop repo. API routes: `GET /api/copos/bridge/catalog`,
+  `POST /api/copos/bridge/import`, `POST /api/copos/bridge/import/counts`.
+  See `spoilage-tracker/web/README.md` → "CoPOS area".
+
 ## Features
 
 - **Export → CoPOS files** — `ITMCAT.TXT`, 74-column `ITEMS###.TXT`, `IPTMP###.TXT` and manifest with warnings/duplicates.
