@@ -367,10 +367,15 @@ Both suites are run with `-W error::ResourceWarning` in development.
 
 ## Companion simulator
 
-`../copos-sim` is a clean-room, CoPOS-compatible simulator (retro green-screen
-GUI + CLI + SQLite) implementing the documented import/export files and TLOG,
-seeded with deliberately dirty demo data. Use it to test conversions without
-risking real store data. See the integration test for the full loop.
+`../copos-sim` is a clean-room blue-screen CoPOS clone/test double implementing
+the documented import/export files, TLOG, item/category/location CRUD, pricing
+math, periodic counts, reports, backup and a dense CoPOS menu tree, seeded with
+deliberately dirty demo data. It has **two switchable data sources**: its own
+CoPOS SQLite database (read/write — import large store exports here) and a
+read-only CoPOS-style view over your `barcode-inventory` databases (so you can
+see your app catalog in CoPOS screens). Large item imports are linear
+(5,000 rows ~0.6 s). Use it to test conversions without risking real store data.
+See the integration test for the full loop.
 
 ## Known limits / notes
 
