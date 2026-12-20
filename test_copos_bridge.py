@@ -1788,3 +1788,156 @@ class VendorCostFieldSelectionTests(unittest.TestCase):
         self.assertEqual(row["vendor"], "UNFI")
         self.assertEqual(row["cost"], 5.25)
         self.assertEqual(row["srp"], 7.99)
+
+
+class CoPosSimDatabaseBackendTests(unittest.TestCase):
+    """Bridge can run directly on the built copos-sim CoPOS items database."""
+    SCHEMA = """
+        CREATE TABLE categories (code TEXT PRIMARY KEY, description TEXT DEFAULT '');
+        CREATE TABLE items (
+            code TEXT PRIMARY KEY, description TEXT DEFAULT '', department TEXT DEFAULT '',
+            category_code TEXT DEFAULT '', brand_code TEXT DEFAULT '', vendor_code TEXT DEFAULT '',
+            vendor_sku TEXT DEFAULT '', unit_cost REAL, margin REAL, unit_srp REAL,
+            case_cost REAL, case_retail REAL, qty_case REAL, break_pack TEXT DEFAULT '',
+            single_item_price REAL, member_price REAL, pack_size TEXT DEFAULT '',
+            item_units TEXT DEFAULT '', food_item TEXT DEFAULT '', random_weight TEXT DEFAULT '',
+            ebt_eligible TEXT DEFAULT '', discountable TEXT DEFAULT '', taxable TEXT DEFAULT '',
+            shelf_tags TEXT DEFAULT '', receipt_desc TEXT DEFAULT '', location TEXT DEFAULT '',
+            hotlist TEXT DEFAULT '', bottle_deposit REAL, tare_weight REAL, expiry_days REAL,
+            keyword1 TEXT DEFAULT '', keyword2 TEXT DEFAULT '', keyword3 TEXT DEFAULT '',
+            keyword4 TEXT DEFAULT '', keyword5 TEXT DEFAULT '', keyword6 TEXT DEFAULT '',
+            keyword7 TEXT DEFAULT '', shelf_tag_status TEXT DEFAULT '',
+            green_local TEXT DEFAULT '', green_regional TEXT DEFAULT '', green_organic TEXT DEFAULT '',
+            green_free_range TEXT DEFAULT '', green_fair_trade TEXT DEFAULT '', green_p6 TEXT DEFAULT '',
+            green_independent TEXT DEFAULT '', green_non_gmo TEXT DEFAULT '', basics TEXT DEFAULT '',
+            custom TEXT DEFAULT '', qty_received REAL, sale_price REAL, sale_cost REAL,
+            sale_starts TEXT DEFAULT '', sale_ends TEXT DEFAULT '',
+            sale_with_member_disc TEXT DEFAULT '', sale_members_only TEXT DEFAULT '',
+            flyer_type TEXT DEFAULT '', member_sale_price REAL, member_sale_starts TEXT DEFAULT '',
+            member_sale_ends TEXT DEFAULT '', member_sale_with_disc TEXT DEFAULT '',
+            qty_on_hand REAL, reorder_level REAL, ideal_level REAL, out_of_stock TEXT DEFAULT '',
+            age_minimum TEXT DEFAULT '', active TEXT DEFAULT '', date_added TEXT DEFAULT '',
+            date_last_sold TEXT DEFAULT '', sales_6mo REAL, alt_code TEXT DEFAULT '',
+            signage_text TEXT DEFAULT '', item_int INTEGER, allergen_string TEXT DEFAULT '',
+            created_at TEXT DEFAULT '', updated_at TEXT DEFAULT '')
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="cb-sim-backend-")
+        self.db = os.path.join(self.tmp, "copos-sim.db")
+        c = sqlite3.connect(self.db)
+        c.executescript(self.SCHEMA)
+        c.execute("INSERT INTO categories(code,description) VALUES('BEV','Beverages')")
+        c.execute(
+            "INSERT INTO items(code,description,category_code,brand_code,vendor_code,unit_cost,"
+            "unit_srp,pack_size,item_units,active,qty_on_hand,item_int,created_at,updated_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (A_CODE, "Coca-Cola 12 Pack", "BEV", "KOCO", "UNFI", 4.00, 7.99,
+             "12 oz", "EA", "Y", 24.0, 101, "2026-12-18", "2026-12-18"))
+        c.commit(); c.close()
+        self.catalog = tr.load_local_catalog(self.db)
+        self.mapping = tr.MappingConfig(os.path.join(self.tmp, "mapping.json"))
+        self.items_path = os.path.join(self.tmp, "ITEMS001.TXT")
+        fmt.write_table_file(self.items_path, fmt.ITEM_COLUMNS, [
+            copos_row(code="0" + A_CODE, description="Coca-Cola 12 Pack",
+                      category_code="BEV", brand_code="KOCO", vendor_code="ACME",
+                      unit_cost="$5.25", unit_srp="$8.49", pack_size="12 oz",
+                      qty_on_hand="9", item_units="EA"),
+            copos_row(code="049000042566", description="New Sim Item",
+                      vendor_code="ACME", unit_cost="2.50", unit_srp="4.99",
+                      pack_size="1 CT", qty_on_hand="4", item_units="EA"),
+        ])
+        self.rows = tr.parse_copos_items_file(self.items_path)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _item(self, code):
+        c = sqlite3.connect(self.db); c.row_factory = sqlite3.Row
+        try:
+            r = c.execute("SELECT * FROM items WHERE code=?", (code,)).fetchone()
+            return dict(r) if r else None
+        finally:
+            c.close()
+
+    def test_catalog_reads_copos_db_by_default_and_export_previews(self):
+        self.assertEqual(self.catalog["backend"], "copos_db")
+        self.assertEqual(len(self.catalog["rows"]), 1)
+        row = self.catalog["rows"][0]
+        self.assertEqual(row["upc"], A_CODE)
+        self.assertEqual(row["vendor"], "UNFI")
+        self.assertEqual(row["cost"], 4.0)
+        self.assertEqual(row["category"], "Beverages")
+        self.assertTrue(row["has_vendor"])
+        self.assertTrue(row["has_cost"])
+        self.assertTrue(tr.default_sim_db_path().endswith(os.path.join("copos-sim", "copos-sim.db")))
+        built = tr.build_export_rows(self.mapping, self.catalog)
+        self.assertEqual(built["summary"]["items"], 1)
+        self.assertEqual(built["items"][0]["vendor_code"], "UNFI")
+
+    def test_vendor_cost_and_price_amend_items_row_with_backup(self):
+        plan = tr.build_import_plan(self.rows, self.catalog, self.mapping,
+                                    fields=["Vendor Code", "Unit Cost", "Unit SRP"])
+        matched = next(e for e in plan["entries"] if e["status"] == "matched")
+        conflicts = {c["field"]: c for c in matched["conflicts"]}
+        self.assertEqual(conflicts["vendor"]["copos"], "ACME")
+        self.assertEqual(conflicts["cost"]["copos"], 5.25)
+        self.assertEqual(conflicts["price"]["copos"], 8.49)
+        res = tr.apply_import_plan(plan, self.db, overwrite=True, apply_new=False)
+        self.assertEqual(res["updated"], 1)
+        self.assertEqual(res["added"], 0)
+        self.assertEqual(os.path.abspath(res["target_db"]), os.path.abspath(self.db))
+        row = self._item(A_CODE)
+        self.assertEqual(row["vendor_code"], "ACME")
+        self.assertEqual(row["unit_cost"], 5.25)
+        self.assertEqual(row["unit_srp"], 8.49)
+        self.assertEqual(row["description"], "Coca-Cola 12 Pack")
+        self.assertEqual(row["qty_on_hand"], 24.0)
+        # backup placed next to the sim database, not inside the file path
+        self.assertTrue(os.path.isdir(res["backup_dir"]))
+        self.assertTrue(os.path.isfile(os.path.join(res["backup_dir"], "copos-sim.db")))
+
+    def test_new_item_inserts_into_copos_items_and_existing_target_fills_empty(self):
+        plan = tr.build_import_plan(self.rows, self.catalog, self.mapping,
+                                    fields=["title", "vendor", "cost", "price"])
+        res = tr.apply_import_plan(plan, self.db, apply_new=True)
+        self.assertEqual(res["added"], 1)
+        row = self._item("049000042566")
+        self.assertEqual(row["description"], "New Sim Item")
+        self.assertEqual(row["vendor_code"], "ACME")
+        self.assertEqual(row["unit_cost"], 2.50)
+        self.assertEqual(row["unit_srp"], 4.99)
+        self.assertEqual(row["active"], "Y")
+        self.assertGreater(row["item_int"], 101)
+        # new target row existing: fill-empty only, never silently overwrite
+        p2 = os.path.join(self.tmp, "ITEMS002.TXT")
+        fmt.write_table_file(p2, fmt.ITEM_COLUMNS, [
+            copos_row(code="049000042566", description="Different Desc",
+                      vendor_code="OTHER", unit_cost="9.99", unit_srp="12.99")
+        ], preamble=fmt.item_preamble())
+        plan2 = tr.build_import_plan(tr.parse_copos_items_file(p2),
+                                     tr.load_local_catalog(self.db), self.mapping,
+                                     fields=["title", "vendor", "cost", "price"])
+        res2 = tr.apply_import_plan(plan2, self.db, apply_new=True)
+        self.assertEqual(res2["updated"], 0)
+        row2 = self._item("049000042566")
+        self.assertEqual(row2["description"], "New Sim Item")
+        self.assertEqual(row2["vendor_code"], "ACME")
+        self.assertEqual(row2["unit_cost"], 2.50)
+
+    def test_counts_apply_updates_items_qty_on_hand(self):
+        store = BridgeStore(os.path.join(self.tmp, "bridge.db"))
+        try:
+            counts_text = "Item Code\tQuantity\n" + A_CODE + "\t42\n"
+            path = os.path.join(self.tmp, "IN202612.TXT")
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(counts_text)
+            rows, month = tr.parse_copos_counts_file(path)
+            store.upsert_counts(rows, count_month=month or "2026-12", source_file="IN202612.TXT")
+            comp = tr.compare_counts(store, self.catalog, count_month="2026-12")
+            self.assertEqual(comp["totals"]["matched"], 1)
+            res = tr.apply_counts(comp, self.db)
+            self.assertEqual(res["updated"], 1)
+            self.assertEqual(self._item(A_CODE)["qty_on_hand"], 42.0)
+        finally:
+            store.close()

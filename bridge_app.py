@@ -138,24 +138,28 @@ class BridgeApp(tk.Tk):
         root = self.export_tab
         top = tk.Frame(root, bg=PANEL, highlightthickness=1, highlightbackground=BORDER)
         top.pack(fill="x", pady=(8, 6))
-        tk.Label(top, text="Barcode databases folder", bg=PANEL, fg=MUTED,
+        tk.Label(top, text="Database (CoPOS sim .db or barcode-inventory folder)", bg=PANEL, fg=MUTED,
                  font=(self.ui_font, 10)).grid(row=0, column=0, sticky="w", padx=10, pady=(8, 2))
         self.barcode_var = tk.StringVar(value=self.barcode_dir)
-        ttk.Entry(top, textvariable=self.barcode_var, width=64, font=(self.ui_font, 10)).grid(
+        ttk.Entry(top, textvariable=self.barcode_var, width=44, font=(self.ui_font, 10)).grid(
             row=1, column=0, sticky="we", padx=10, pady=(0, 6))
-        ttk.Button(top, text="Browse…", command=self._browse_barcode_dir).grid(
-            row=1, column=1, padx=4, pady=(0, 6))
+        ttk.Button(top, text="DB file…", command=self._browse_database_file).grid(
+            row=1, column=1, padx=2, pady=(0, 6))
+        ttk.Button(top, text="Folder…", command=self._browse_barcode_dir).grid(
+            row=1, column=2, padx=2, pady=(0, 6))
+        ttk.Button(top, text="Sim DB", command=self._use_sim_db).grid(
+            row=1, column=3, padx=2, pady=(0, 6))
         ttk.Button(top, text="Reload", command=self.reload_export_preview).grid(
-            row=1, column=2, padx=(4, 10), pady=(0, 6))
+            row=1, column=4, padx=(2, 10), pady=(0, 6))
         tk.Label(top, text="Mapping file", bg=PANEL, fg=MUTED,
-                 font=(self.ui_font, 10)).grid(row=0, column=3, sticky="w", padx=10, pady=(8, 2))
+                 font=(self.ui_font, 10)).grid(row=0, column=5, sticky="w", padx=10, pady=(8, 2))
         self.mapping_var = tk.StringVar(value=self.mapping_path)
-        ttk.Entry(top, textvariable=self.mapping_var, width=36, font=(self.ui_font, 10)).grid(
-            row=1, column=3, sticky="we", padx=10, pady=(0, 6))
+        ttk.Entry(top, textvariable=self.mapping_var, width=24, font=(self.ui_font, 10)).grid(
+            row=1, column=5, sticky="we", padx=10, pady=(0, 6))
         ttk.Button(top, text="Browse…", command=self._browse_mapping_file).grid(
-            row=1, column=4, padx=(4, 10), pady=(0, 6))
-        top.columnconfigure(0, weight=1)
-        top.columnconfigure(3, weight=1)
+            row=1, column=6, padx=(2, 10), pady=(0, 6))
+        top.columnconfigure(0, weight=3)
+        top.columnconfigure(5, weight=1)
 
         self.export_summary = tk.Label(root, text="Loading local databases…", bg=BG, fg=INK,
                                        font=(self.ui_font, 11), anchor="w", justify="left",
@@ -361,11 +365,32 @@ class BridgeApp(tk.Tk):
             pass
 
     def _browse_barcode_dir(self):
-        d = filedialog.askdirectory(initialdir=self.barcode_var.get() or os.getcwd(),
+        cur = self.barcode_var.get().strip()
+        init = cur if os.path.isdir(cur) else os.path.dirname(cur) if cur else os.getcwd()
+        d = filedialog.askdirectory(initialdir=init or os.getcwd(),
                                     title="Choose barcode-inventory databases folder")
         if d:
             self.barcode_var.set(d)
             self.reload_export_preview()
+
+    def _browse_database_file(self):
+        cur = self.barcode_var.get().strip()
+        init = os.path.dirname(cur) if cur else os.getcwd()
+        f = filedialog.askopenfilename(
+            initialdir=init or os.getcwd(),
+            title="Choose a CoPOS sim or barcode-inventory SQLite database",
+            filetypes=[("SQLite databases", "*.db *.sqlite *.sqlite3"), ("All files", "*")])
+        if f:
+            self.barcode_var.set(f)
+            self.reload_export_preview()
+
+    def _use_sim_db(self):
+        sim = tr.default_sim_db_path()
+        if not os.path.isfile(sim):
+            self.log(f"Simulator database not found: {sim}")
+            return
+        self.barcode_var.set(sim)
+        self.reload_export_preview()
 
     def _browse_mapping_file(self):
         f = filedialog.askopenfilename(title="Choose mapping JSON",
@@ -416,21 +441,27 @@ class BridgeApp(tk.Tk):
                  f"{s['items']} CoPOS items · {s['categories']} categories · "
                  f"{s['pricing_rows']} price rows · {s['duplicates_merged']} duplicate GTINs merged · "
                  f"{s['warnings']} warnings · {s['notes']} notes")
-        self.export_status.configure(text=f"{len(built['items'])} items prepared")
-        self.log(f"Loaded {s['local_rows']} products from {self.barcode_dir} → "
+        self.export_status.configure(text=f"{len(built['items'])} items prepared"
+                                          + (" · CoPOS database" if self.catalog.get("backend") == "copos_db" else ""))
+        backend_note = "CoPOS database items" if self.catalog.get("backend") == "copos_db" else "barcode-inventory products"
+        self.log(f"Loaded {s['local_rows']} {backend_note} from {self.barcode_dir} → "
                  f"{s['items']} CoPOS items ({s['duplicates_merged']} duplicates merged, "
                  f"{s['warnings']} warnings, {s['notes']} notes)")
         ordered = sorted(built["warnings"], key=lambda w: 0 if w["level"] == "warn" else 1)
         for w in ordered[:12]:
             self.log(f"  [{w['level']}] {w['code']}: {w['message']}")
         # update target dropdown choices
-        labels = [d["label"] for d in self.catalog["databases"]]
-        target_default = self.mapping.data.get("target_label", "copos-import")
-        if target_default not in labels:
-            labels.append(target_default)
-        if "copos-import" not in labels and target_default != "copos-import":
-            labels.append("copos-import")
-        self.target_combo.configure(values=labels)
+        if self.catalog.get("backend") == "copos_db":
+            self.target_combo.configure(values=["copos-sim"], state="disabled")
+            self.target_var.set("copos-sim")
+        else:
+            labels = [d["label"] for d in self.catalog["databases"]]
+            target_default = self.mapping.data.get("target_label", "copos-import")
+            if target_default not in labels:
+                labels.append(target_default)
+            if "copos-import" not in labels and target_default != "copos-import":
+                labels.append("copos-import")
+            self.target_combo.configure(values=labels, state="readonly")
         return built
 
     def _automap_categories(self):

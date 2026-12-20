@@ -189,6 +189,166 @@ class MappingConfig:
 # ---------------------------------------------------------------------------
 # Local catalog
 # ---------------------------------------------------------------------------
+def _table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
+    try:
+        return {r[1] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+    except sqlite3.Error:
+        return set()
+
+
+def _path_table_columns(path: str, table: str) -> set[str]:
+    try:
+        uri = "file:" + urllib.parse.quote(os.path.abspath(path)) + "?mode=ro"
+        conn = sqlite3.connect(uri, uri=True)
+        try:
+            return _table_columns(conn, table)
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return set()
+
+
+def _path_is_copos_items_db(path: str) -> bool:
+    if not os.path.isfile(path):
+        return False
+    cols = _path_table_columns(path, "items")
+    return bool(cols and "code" in cols and "description" in cols)
+
+
+def _load_copos_items_catalog(path: str) -> dict:
+    """Read the copos-sim CoPOS SQLite ``items`` table as a bridge catalog."""
+    path = os.path.abspath(path)
+    stem = os.path.splitext(os.path.basename(path))[0]
+    label = "CoPOS Simulator" if stem.lower() == "copos-sim" else display_label(stem)
+    uri = "file:" + urllib.parse.quote(path) + "?mode=ro"
+    conn = sqlite3.connect(uri, uri=True)
+    conn.row_factory = sqlite3.Row
+    try:
+        item_cols = _table_columns(conn, "items")
+        cat_cols = _table_columns(conn, "categories")
+        cat_desc: dict[str, str] = {}
+        if cat_cols:
+            try:
+                for cr in conn.execute("SELECT code, description FROM categories").fetchall():
+                    code = nz.clean_text(cr["code"])
+                    desc = nz.clean_text(cr["description"])
+                    if code and desc:
+                        cat_desc[code] = desc
+            except sqlite3.Error:
+                cat_desc = {}
+        rows: list[dict] = []
+        categories: set[str] = set()
+        for r in conn.execute("SELECT * FROM items ORDER BY code").fetchall():
+            d = dict(r)
+            code = nz.clean_text(d.get("code"))
+            if not code:
+                continue
+            alt = nz.clean_text(d.get("alt_code"))
+            cat_code = nz.clean_text(d.get("category_code"))
+            cat_name = cat_desc.get(cat_code) or cat_code
+            title = nz.clean_description(d.get("description") or "")
+            brand = nz.clean_text(d.get("brand_code"))
+            vendor = nz.clean_text(d.get("vendor_code"))
+            size = nz.clean_size(nz.clean_text(d.get("pack_size")))
+            srp = nz.parse_number(d.get("unit_srp"))
+            price = srp if srp is not None and srp > 0 else None
+            cost = nz.parse_number(d.get("unit_cost"))
+            qty = nz.parse_number(d.get("qty_on_hand"))
+            out = {
+                **d,
+                "code": code, "upc": code,
+                "title": title, "brand": brand, "vendor": vendor,
+                "manufacturer": vendor, "description": "",
+                "category": cat_name, "category_code": cat_code,
+                "size": size, "price": price,
+                "cost": cost if cost is not None and cost >= 0 else None,
+                "qty": int(qty) if qty is not None else 0,
+                "alt_code": alt,
+                "alt_canonical_key": nz.canonical_code(alt) if alt else "",
+                "canonical_key": nz.canonical_code(code),
+                "source_db": label, "source_slug": stem, "source_file": path,
+                "has_vendor": "vendor_code" in item_cols,
+                "has_cost": "unit_cost" in item_cols,
+                "lookup_status": "found" if title else "not_found",
+                "lookup_sources": "copos",
+                "rev": 0,
+                "local_backend": "copos_items",
+            }
+            rows.append(out)
+            if cat_name:
+                categories.add(cat_name)
+    finally:
+        conn.close()
+    databases = [{"label": label, "file": path, "slug": stem,
+                  "count": len(rows), "backend": "copos_db"}]
+    return {"backend": "copos_db", "database_files": [path],
+            "databases": databases, "rows": rows,
+            "categories": sorted(categories)}
+
+
+def _load_single_products_catalog(path: str) -> dict:
+    """Read one barcode-inventory products SQLite DB as a bridge catalog."""
+    path = os.path.abspath(path)
+    stem = os.path.splitext(os.path.basename(path))[0]
+    label = display_label(stem)
+    uri = "file:" + urllib.parse.quote(path) + "?mode=ro"
+    conn = sqlite3.connect(uri, uri=True)
+    conn.row_factory = sqlite3.Row
+    rows: list[dict] = []
+    categories: set[str] = set()
+    try:
+        cols = _table_columns(conn, "products")
+        if not cols:
+            raise ValueError(f"SQLite database has no products table: {path}")
+        for r in conn.execute("SELECT * FROM products").fetchall():
+            d = dict(r)
+            d["has_vendor"] = "vendor" in cols
+            d["has_cost"] = "cost" in cols
+            vendor = nz.clean_text(d.get("vendor") or d.get("manufacturer") or "")
+            if "title" in d:
+                d["title"] = nz.clean_text(d.get("title", ""))
+            if "brand" in d:
+                d["brand"] = nz.clean_text(d.get("brand", ""))
+            d["manufacturer"] = vendor
+            d["vendor"] = vendor
+            for k in ("description", "category", "size", "lookup_status",
+                      "lookup_sources", "created_at", "updated_at", "created_by", "updated_by"):
+                d[k] = nz.clean_text(d.get(k, ""))
+            upc = nz.clean_text(d.get("upc", ""))
+            if not upc:
+                continue
+            d["upc"] = upc
+            d["canonical_key"] = nz.canonical_code(upc)
+            d["source_db"] = label
+            d["source_slug"] = stem
+            d["source_file"] = path
+            price = None
+            srp = nz.parse_number(d.get("srp"))
+            if srp is not None and srp > 0:
+                price = srp
+            else:
+                for pk in ("lowest_price", "highest_price"):
+                    pv = nz.parse_number(d.get(pk))
+                    if pv is not None and pv > 0:
+                        price = pv
+                        break
+            d["price"] = price
+            cost = nz.parse_number(d.get("cost"))
+            d["cost"] = cost if cost is not None and cost >= 0 else None
+            qty = nz.parse_number(d.get("quantity_on_hand"))
+            d["qty"] = int(qty) if qty is not None else 0
+            d["local_backend"] = "barcode_products"
+            if d["category"]:
+                categories.add(d["category"])
+            rows.append(d)
+    finally:
+        conn.close()
+    databases = [{"label": label, "file": path, "slug": stem, "count": len(rows),
+                  "backend": "barcode_inventory"}]
+    return {"backend": "barcode_inventory", "database_files": [path],
+            "databases": databases, "rows": rows, "categories": sorted(categories)}
+
+
 def load_local_catalog(barcode_dir: str) -> dict:
     """Read all labeled products DBs under ``barcode_dir``.
 
@@ -196,8 +356,14 @@ def load_local_catalog(barcode_dir: str) -> dict:
     Each row keeps its original DB label, file and product columns.
     """
     barcode_dir = os.path.abspath(barcode_dir)
+    if os.path.isfile(barcode_dir):
+        if _path_is_copos_items_db(barcode_dir):
+            return _load_copos_items_catalog(barcode_dir)
+        if _path_table_columns(barcode_dir, "products"):
+            return _load_single_products_catalog(barcode_dir)
+        raise ValueError(f"Unsupported SQLite database (no CoPOS items or products table): {barcode_dir}")
     if not os.path.isdir(barcode_dir):
-        raise FileNotFoundError(f"barcode databases directory not found: {barcode_dir}")
+        raise FileNotFoundError(f"database path not found: {barcode_dir}")
     db_files = sorted(glob.glob(os.path.join(barcode_dir, "*.db")))
     # order.json (barcode-inventory saved display order) if present
     saved_order: list[str] = []
@@ -289,7 +455,8 @@ def load_local_catalog(barcode_dir: str) -> dict:
             databases.append({"label": label, "file": path, "error": str(exc), "count": 0})
             continue
         databases.append({"label": label, "file": path, "count": count})
-    return {"databases": databases, "rows": rows, "categories": sorted(categories)}
+    return {"backend": "barcode_inventory", "database_files": ordered_paths,
+            "databases": databases, "rows": rows, "categories": sorted(categories)}
 
 
 # ---------------------------------------------------------------------------
@@ -983,7 +1150,12 @@ def _plan_new(it: dict, rev_cats: dict[str, str], mapping: MappingConfig,
 # ---------------------------------------------------------------------------
 def _backup_dir(barcode_dir: str) -> str:
     stamp = _dt.datetime.now().strftime("%Y%m%d-%H%M%S")
-    dest = os.path.join(barcode_dir, "backups", f"copos-bridge-{stamp}")
+    path = os.path.abspath(barcode_dir)
+    if os.path.isfile(path) or path.lower().endswith((".db", ".sqlite", ".sqlite3")):
+        base = os.path.dirname(path)
+    else:
+        base = path
+    dest = os.path.join(base, "backups", f"copos-bridge-{stamp}")
     os.makedirs(dest, exist_ok=True)
     return dest
 
@@ -1041,10 +1213,15 @@ def apply_import_plan(plan: dict, barcode_dir: str,
     """
     mapping = mapping or MappingConfig()
     barcode_dir = os.path.abspath(barcode_dir)
+    copos_target = _path_is_copos_items_db(barcode_dir)
     target_label = target_label or mapping.data.get("target_label") or "copos-import"
-    target_path = os.path.join(barcode_dir, _slug(target_label) + ".db")
+    if copos_target:
+        target_path = barcode_dir
+    else:
+        target_path = os.path.join(barcode_dir, _slug(target_label) + ".db")
     ts = now_iso()
     today = ts[:10]
+    local_target_label = ("CoPOS Simulator" if copos_target else display_label(_slug(target_label)))
     selected_fields = plan.get("selected_fields")  # None => all fields
     qty_allowed = selected_fields is None or "qty_on_hand" in selected_fields
 
@@ -1068,7 +1245,7 @@ def apply_import_plan(plan: dict, barcode_dir: str,
             touched_files.add(target_path)
     backup = _backup_dir(barcode_dir)
     _backup_db_files(barcode_dir, list(touched_files), backup)
-    if target_path in touched_files:
+    if target_path in touched_files and not copos_target:
         ensure_products_db(target_path)
 
     summary = {"added": 0, "updated": 0, "skipped": 0,
@@ -1085,6 +1262,16 @@ def apply_import_plan(plan: dict, barcode_dir: str,
             conns[path] = c
         return conns[path]
 
+    def _items_cols(conn: sqlite3.Connection) -> set[str]:
+        return _table_columns(conn, "items")
+
+    def _next_item_int(conn: sqlite3.Connection) -> int:
+        try:
+            row = conn.execute("SELECT COALESCE(MAX(item_int), 0) + 1 FROM items").fetchone()
+            return int(row[0] or 1)
+        except (sqlite3.Error, TypeError, ValueError):
+            return 1
+
     try:
         for e in plan["entries"]:
             copos = e.get("copos", {})
@@ -1099,6 +1286,49 @@ def apply_import_plan(plan: dict, barcode_dir: str,
                         fields[conflict["field"]] = conflict["copos"]
                 if overwrite_qty and qty_allowed and copos and copos.get("qty_on_hand") is not None:
                     fields["quantity_on_hand"] = int(copos.get("qty_on_hand") or 0)
+                item_cols = _items_cols(c)
+                if item_cols and not cols:
+                    # CoPOS simulator items table backend
+                    field_map = {
+                        "title": "description", "brand": "brand_code",
+                        "vendor": "vendor_code", "category": "category_code",
+                        "size": "pack_size", "price": "unit_srp",
+                        "cost": "unit_cost", "quantity_on_hand": "qty_on_hand",
+                    }
+                    mapped: dict = {}
+                    for k, v in fields.items():
+                        col = field_map.get(k)
+                        if not col:
+                            continue
+                        if k == "category":
+                            v = nz.clean_text(copos.get("category_code") or v)
+                        if k in ("price", "cost", "quantity_on_hand"):
+                            num = nz.parse_number(v)
+                            if num is None:
+                                continue
+                            v = int(num) if k == "quantity_on_hand" else num
+                        mapped[col] = v
+                    mapped = {k: v for k, v in mapped.items() if k in item_cols}
+                    if not mapped:
+                        summary["skipped"] += 1
+                        summary["items"].append({"upc": local["upc"], "status": "unchanged"})
+                        if store is not None:
+                            store.upsert_link(e["canonical_key"], local["upc"], local["db"],
+                                              local["title"], e.get("match_method", "gtin"))
+                        continue
+                    sets = [f"{k}=?" for k in mapped]
+                    vals = list(mapped.values())
+                    if "updated_at" in item_cols:
+                        sets.append("updated_at=?"); vals.append(ts)
+                    c.execute(f"UPDATE items SET {', '.join(sets)} WHERE code=?",
+                              vals + [local["upc"]])
+                    summary["updated"] += 1
+                    summary["items"].append({"upc": local["upc"], "status": "updated",
+                                             "fields": sorted(mapped.keys())})
+                    if store is not None:
+                        store.upsert_link(e["canonical_key"], local["upc"], local["db"],
+                                          local["title"], e.get("match_method", "gtin"))
+                    continue
                 if "price" in fields:
                     price_val = fields.pop("price")
                     if "srp" in cols or "lowest_price" not in cols:
@@ -1175,6 +1405,78 @@ def apply_import_plan(plan: dict, barcode_dir: str,
                     summary["skipped"] += 1
                     continue
                 c = conn_for(target_path)
+                if copos_target:
+                    item_cols = _items_cols(c)
+                    field_map = {
+                        "title": "description", "brand": "brand_code",
+                        "vendor": "vendor_code", "category": "category_code",
+                        "size": "pack_size", "price": "unit_srp",
+                        "cost": "unit_cost", "quantity_on_hand": "qty_on_hand",
+                    }
+                    mapped = {}
+                    for k, v in p.items():
+                        if k in ("price", "lowest_price", "highest_price"):
+                            col = "unit_srp"
+                        else:
+                            col = field_map.get(k)
+                        if not col:
+                            continue
+                        if k == "category":
+                            v = nz.clean_text((e.get("copos") or {}).get("category_code") or v)
+                        if k in ("price", "lowest_price", "highest_price", "cost", "quantity_on_hand"):
+                            num = nz.parse_number(v)
+                            if num is None:
+                                continue
+                            if k in ("price", "lowest_price", "highest_price"):
+                                if "unit_srp" in mapped:
+                                    continue
+                                v = num
+                            elif k == "quantity_on_hand":
+                                v = int(num)
+                            else:
+                                v = num
+                        mapped[col] = v
+                    mapped = {k: v for k, v in mapped.items() if k in item_cols}
+                    existing = c.execute("SELECT * FROM items WHERE code=?", (upc,)).fetchone()
+                    if existing:
+                        sets, vals, changed = [], [], []
+                        for k, v in mapped.items():
+                            if v in (None, "", 0, 0.0):
+                                continue
+                            oldv = existing[k] if k in existing.keys() else None
+                            if oldv in (None, "", 0, 0.0):
+                                sets.append(f"{k}=?"); vals.append(v); changed.append(k)
+                        if changed:
+                            if "updated_at" in item_cols:
+                                sets.append("updated_at=?"); vals.append(ts)
+                            c.execute(f"UPDATE items SET {', '.join(sets)} WHERE code=?",
+                                      vals + [upc])
+                            summary["updated"] += 1
+                            summary["items"].append({"upc": upc, "status": "updated_existing_target",
+                                                     "fields": sorted(changed)})
+                        else:
+                            summary["skipped"] += 1
+                            summary["items"].append({"upc": upc, "status": "exists_in_target"})
+                        continue
+                    insert_vals = dict(mapped)
+                    insert_vals["code"] = upc
+                    insert_vals.setdefault("active", "Y")
+                    insert_vals.setdefault("item_units", "EA")
+                    if "item_int" in item_cols:
+                        insert_vals.setdefault("item_int", _next_item_int(c))
+                    if "created_at" in item_cols:
+                        insert_vals.setdefault("created_at", ts)
+                    if "updated_at" in item_cols:
+                        insert_vals["updated_at"] = ts
+                    keys = [k for k in insert_vals if k in item_cols]
+                    c.execute(f"INSERT INTO items({', '.join(keys)}) VALUES({', '.join('?' * len(keys))})",
+                              [insert_vals[k] for k in keys])
+                    summary["added"] += 1
+                    summary["items"].append({"upc": upc, "status": "added"})
+                    if store is not None:
+                        store.upsert_link(e["canonical_key"], upc, local_target_label,
+                                          p.get("title", ""), "new")
+                    continue
                 cols = {r["name"] for r in c.execute("PRAGMA table_info(products)").fetchall()}
                 if "srp" in cols and "lowest_price" not in cols and "lowest_price" in p:
                     price_val = p.pop("lowest_price")
@@ -1455,6 +1757,17 @@ def apply_counts(comparison: dict, barcode_dir: str,
                 conns[path] = sqlite3.connect(path)
             c = conns[path]
             cols = {r[1] for r in c.execute("PRAGMA table_info(products)").fetchall()}
+            item_cols = _table_columns(c, "items")
+            if item_cols and not cols:
+                sets, vals = ["qty_on_hand=?"], [target_qty]
+                if "updated_at" in item_cols:
+                    sets.append("updated_at=?"); vals.append(ts)
+                c.execute(f"UPDATE items SET {', '.join(sets)} WHERE code=?",
+                          vals + [local["upc"]])
+                updated += 1
+                items.append({"upc": local["upc"], "db": local["db"],
+                              "old_qty": e["local_qty"], "new_qty": target_qty})
+                continue
             sets, vals = ["quantity_on_hand=?"], [target_qty]
             if "shelf_stock" in cols or "back_stock" in cols:
                 old_back = 0
@@ -1492,8 +1805,16 @@ def apply_counts(comparison: dict, barcode_dir: str,
 # ---------------------------------------------------------------------------
 # Misc helpers
 # ---------------------------------------------------------------------------
+def default_sim_db_path() -> str:
+    here = os.path.dirname(os.path.abspath(__file__))
+    return os.path.join(os.path.dirname(here), "copos-sim", "copos-sim.db")
+
+
 def default_barcode_dir() -> str:
-    """Sibling ``barcode-inventory/databases`` next to this repo."""
+    """Default to the built copos-sim CoPOS database if present."""
+    sim_db = default_sim_db_path()
+    if _path_is_copos_items_db(sim_db):
+        return sim_db
     here = os.path.dirname(os.path.abspath(__file__))
     candidate = os.path.join(os.path.dirname(here), "barcode-inventory", "databases")
     if os.path.isdir(candidate):

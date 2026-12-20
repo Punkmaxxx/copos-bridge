@@ -26,7 +26,7 @@ Everything is stdlib-only Python 3.10+; runtime data is git-ignored.
 
 - Working tree on `main`, docs current with a concise **Features** list in
   `README.md` and architecture/decisions here.
-- Tests: `test_copos_bridge.py` **35 tests pass** (2 GUI/display skips headless;
+- Tests: `test_copos_bridge.py` **39 tests pass** (2 GUI/display skips headless;
   run under `xvfb-run` for GUI smoke), `test_integration_copos_sim.py` **1 test
   pass**, companion `copos-sim` **42 tests pass** (all under `xvfb-run`;
   6 GUI/display subtests skipped headless).
@@ -42,9 +42,10 @@ Everything is stdlib-only Python 3.10+; runtime data is git-ignored.
   duplicate row as the web bridge (previously first listed), and filling an
   existing target row with an empty `srp` on the current barcode schema now
   maps the planned `lowest_price` correctly (legacy `lowest_price`/`highest_price`
-  DBs unchanged); added regression tests (`test_copos_bridge.py` 35 tests).
+  DBs unchanged); added regression tests (`test_copos_bridge.py` 39 tests).
 
 - **Second audit fixes (2026-12-19):** matched rows now resolve staged category-file descriptions (filling empty local categories and surfacing conflicts) and show the category display in preview; TLOG parsing groups headers/lines by type/date/doc number (interleaved records no longer mis-group) and stages orphan lines with synthetic headers; return `time` uses `return_time`, numeric field parsing is tolerant of non-numeric values, mixed WAL/SHM files are copied in backup fallback, `apply_import_plan` commits all touched DBs once at the end, GUI invalidates/re-previews stale plans when files/fields/target change, and category display/duplicate rank numeric comparison/URI escaping are fixed. New tests cover interleaving, orphans and staged-category fills.
+- **CoPOS simulator database backend (2026-12-20):** `default_barcode_dir()` now prefers the built sibling `../copos-sim/copos-sim.db`; `load_local_catalog()` auto-detects a `.db` file as a CoPOS `items` database (also supports a single barcode-inventory `products` DB), while folders keep the existing multi-DB products path. Top GUI field is now **Database (CoPOS sim .db or barcode-inventory folder)** with **DB file… / Folder… / Sim DB / Reload**; changing it switches databases for that preview/import without persisting, and restarting or **Sim DB** returns to the built simulator DB. Imports onto a CoPOS DB apply selected fields directly to `items` (description, brand_code, vendor_code, category_code, pack_size, unit_srp, unit_cost, qty_on_hand), insert new items with sequential `item_int`, fill empty target rows only, and back up next to the DB under `<dirname>/backups/copos-bridge-<ts>/`; counts apply update `qty_on_hand`. Export previews from the sim DB. New tests cover CoPOS DB catalog/export, isolated vendor/cost/price amend with backup, new insert/fill-empty, and count apply. Tests: `test_copos_bridge.py` **39 tests** + integration 1.
 - **Vendor/cost field imports (2026-12-20):** added `vendor` (CoPOS `Vendor Code` / `Vendor` / `Vendor Name`) and `cost` (`Unit Cost` / `Cost`) to `FIELD_SPECS` alongside the existing fields. Matched rows fill empty vendor/cost and report differing values as conflicts; `--overwrite`/GUI overwrite amends them, while `--no-new`/Create new items off keeps changes to existing entries. New rows filled by restricted selections include only selected keys; legacy DBs without vendor/cost columns are gated by schema capability (vendor maps to manufacturer where applicable). GUI Import tab now uses an 8-checkbox 4x2 grid with Vendors only / Costs only / Prices only / All fields presets and adds our/CoPOS vendor and cost columns to the preview. Web bridge has the same checkboxes/presets and API field handling. Tests: `test_copos_bridge.py` **35 tests** + integration 1; web `npm test` **57/57**. Live-tested vendor-only and cost-only updates on disposable D1 and amended existing vendor/cost without touching price.
 - **Web version (2026-12-19):** bridge also runs in the
   `spoilage-tracker/web` Worker/D1 site at
@@ -197,7 +198,7 @@ templates (no CoPOS source/binaries are included here):
 
 ## Verification status
 
-- `python3 -m unittest test_copos_bridge -v` — **35 tests, pass**
+- `python3 -m unittest test_copos_bridge -v` — **39 tests, pass**
   (`xvfb-run` for GUI smoke; headless skips just that test). Field-selection
   tests cover heading resolution, price-only plan/apply/overwrite (including
   qty untouched even with `--overwrite-qty` unless Qty is selected), qty-only

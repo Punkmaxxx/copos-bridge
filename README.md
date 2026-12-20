@@ -136,8 +136,12 @@ A cloud sibling lives in `spoilage-tracker/web` at
 
 - Python 3.10+ (3.14 tested) — **stdlib only** (`tkinter`, `sqlite3`, `json`,
   `csv`-free tab codecs). No pip installs.
-- Your sibling `barcode-inventory/databases/` folder (auto-discovered next to
-  this repo: `../barcode-inventory/databases`), or pass `--barcode-dir`.
+- **Default database:** the built CoPOS simulator database
+  `../copos-sim/copos-sim.db` when present (CoPOS `items`/`categories` schema).
+  At the top of the bridge you can temporarily point at another `.db` file or
+  at the sibling `barcode-inventory/databases/` folder (`DB file…`, `Folder…`,
+  `Sim DB`, or `--barcode-dir` / `--database`); a fresh launch always starts
+  back on the built `copos-sim.db`.
 - Optional: the clean-room [copos-sim](../copos-sim) repo to test the whole
   loop end to end without touching real CoPOS.
 
@@ -183,11 +187,11 @@ python3 copos_bridge_cli.py counts --apply
 
 `python3 bridge_app.py` opens two tabs:
 
-- **Export → CoPOS**: set the databases folder + mapping file, see the
+- **Export → CoPOS**: the top **Database** field defaults to `../copos-sim/copos-sim.db`; type/browse another `.db` file or `barcode-inventory` folder to switch temporarily for imports/export, or click **Sim DB** to return to the built simulator database. **DB file…** / **Folder…** pick either source, **Reload** re-reads it, and the mapping file sets categories. See the
   category mapping and converted item preview, double-click a mapping row to
   edit code/description/department/random-weight/margin, then **Generate
   CoPOS files…** writes `ITMCAT.TXT`, `ITEMS###.TXT`, `IPTMP###.TXT` and a
-  `manifest.json` with warnings/notes and duplicate GTINs.
+  `manifest.json` with warnings/notes and duplicate GTINs. When the database is a CoPOS simulator `.db`, imports update its `items` rows directly (title→description, brand→brand_code, vendor→vendor_code, category→category_code, size→pack_size, price→unit_srp, cost→unit_cost, qty→qty_on_hand), new items insert into `items`, counts update `qty_on_hand`, and backups are written next to the database under `copos-sim/backups/copos-bridge-<timestamp>/`. A different database chosen at the top is used for the current preview/import only and is not persisted; restart or **Sim DB** returns to the built simulator database.
 - **Import ← CoPOS**: add one or more files (auto-detected by name/content),
   choose a target database label for new items, tick which fields to import
   (`Title / Brand / Vendor / Category / Size / Price / Cost / Qty`, with
@@ -215,7 +219,9 @@ python3 copos_bridge_cli.py counts --apply
 | `mapping [--dry-run]` | Add auto-mapped categories for all local categories and save the mapping |
 
 Global flags: `--store PATH` (staging SQLite, default `./copos-bridge.db`),
-`--barcode-dir`, `--mapping`, `--json`, `--verbose`.
+`--barcode-dir` (also `--database`; accepts a CoPOS sim `.db`, a single
+barcode-inventory `.db`, or a databases folder; default: built
+`../copos-sim/copos-sim.db`), `--mapping`, `--json`, `--verbose`.
 Run any subcommand with `--help` for details.
 
 ### GUI vs CLI: what writes what
@@ -402,14 +408,14 @@ Tables: `copos_items`, `copos_categories`, `sales`, `sale_lines`,
 | `copos_bridge_cli.py` | Argparse CLI over the same translator |
 | `copos-mapping.example.json` | Template for the git-ignored `copos-mapping.json` |
 | `samples/` | Synthetic example CoPOS files in every supported layout |
-| `test_copos_bridge.py` | 35 offline tests: normalisation, codecs, store, export, mapping, import plan/apply/overwrite, field/heading-only selection, counts, TLOG, current-schema compatibility, CLI, GUI smoke |
+| `test_copos_bridge.py` | 39 offline tests: normalisation, codecs, store, export, mapping, import plan/apply/overwrite, field/heading-only selection, counts, TLOG, current-schema compatibility, CLI, GUI smoke |
 | `test_integration_copos_sim.py` | Round-trip integration against sibling `../copos-sim` (skipped if absent) |
 | `copos-bridge.db`, `copos-mapping.json`, `copos-out/` | Runtime files (git-ignored) |
 
 ## Tests
 
 ```bash
-python3 -m unittest test_copos_bridge -v          # 35 tests (GUI skipped without display)
+python3 -m unittest test_copos_bridge -v          # 39 tests (GUI skipped without display)
 xvfb-run -a python3 -m unittest test_copos_bridge -v   # includes GUI smoke
 python3 -m unittest test_integration_copos_sim -v      # 1 test; needs ../copos-sim sibling
 ```

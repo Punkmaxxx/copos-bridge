@@ -40,11 +40,11 @@ def _barcode_dir(args) -> str:
 
 def cmd_status(args) -> int:
     bdir = _barcode_dir(args)
-    print(f"Barcode databases : {os.path.abspath(bdir)}")
+    print(f"Database          : {os.path.abspath(bdir)}")
     try:
         cat = tr.load_local_catalog(bdir)
         labels = ", ".join(f"{d['label']} ({d['count']})" for d in cat["databases"])
-        print(f"Local catalog     : {len(cat['rows'])} products in {len(cat['databases'])} databases")
+        print(f"Local catalog     : {len(cat['rows'])} products in {len(cat['databases'])} databases ({cat.get('backend', '')})")
         print(f"                    {labels}")
         print(f"Local categories  : {len(cat['categories'])}")
     except FileNotFoundError as exc:
@@ -298,7 +298,8 @@ def main(argv=None) -> int:
     sub = p.add_subparsers(dest="command", required=True)
 
     def common(sp):
-        sp.add_argument("--barcode-dir", help="barcode-inventory databases/ folder")
+        sp.add_argument("--barcode-dir", "--database", dest="barcode_dir",
+                        help="SQLite database path (CoPOS sim items DB, barcode-inventory DB) or barcode-inventory databases/ folder (default: built ../copos-sim/copos-sim.db when present)")
         sp.add_argument("--mapping", help="mapping JSON path (default ./copos-mapping.json)")
         sp.add_argument("--json", action="store_true", help="also print machine-readable JSON")
         sp.add_argument("--verbose", action="store_true")
