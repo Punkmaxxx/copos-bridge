@@ -39,14 +39,22 @@ A cloud sibling lives in `spoilage-tracker/web` at
   `manifest.json`, download individually or as a ZIP; duplicate GTINs merge
   across selected databases.
 - **Import ← CoPOS** — browser-parsed CoPOS 4.1 `.xlsx`, `ITEMS###.TXT`,
-  `IPTMP###.TXT` (price rows), counts (`INYYYYMM.TXT`) and reference
-  ITMCAT/location files. Field/heading checkboxes (Title, Brand, Vendor, Category,
-  Size, Price, Cost, Qty; presets `All fields` / `Vendors only` / `Costs only` / `Prices only`), overwrite / qty
+  `IPTMP###.TXT` (price rows), counts (`INYYYYMM.TXT`), reference
+  ITMCAT/location files, and sale/movement/TLOG summary parsers. Both Export
+  and Import share a **Databases to update** scope picker so only checked
+  cloud inventory databases are matched/updated (target choices are limited to
+  the checked databases; a new target label is explicit). Field/heading
+  checkboxes (Title, Brand, Vendor, Category, Size, Price, Cost, Qty; presets
+  `All fields` / `Vendors only` / `Costs only` / `Prices only`), overwrite / qty
   overwrite / no-new-item switches, target DB or new DB label, local preview
   of matched/new/conflicts/duplicate CoPOS rows, then batched safe apply via
   the Worker API using the shared catalog and field-update metadata. Counts
   compare/apply preserve the shelf/back stock split and report unknown codes.
-- **Limits** — TLOG/sale-file/movement import, category writes back to
+  ITMCAT categories are staged as a category-code → description reference for
+  item previews/apply; TLOG/sale/movement files show parsed summaries without
+  inventory writes.
+- **Limits** — TLOG/sale/movement files are parsed for reporting summaries only
+  (no staging/sales DB writes in the browser); category writes back to
   inventory, live CoPOS terminal sync and creating a new target DB as
   non-admin are not supported in the web bridge; the local SQLite/CoPOS-file
   path remains this desktop repo. API routes: `GET /api/copos/bridge/catalog`,
@@ -58,6 +66,10 @@ A cloud sibling lives in `spoilage-tracker/web` at
 - **Export → CoPOS files** — `ITMCAT.TXT`, 74-column `ITEMS###.TXT`, `IPTMP###.TXT` and manifest with warnings/duplicates.
 - **Import ← CoPOS files** — item exports, categories, pricing, sale files, movement reports, inventory counts and TLOG, normalised and matched to local products.
 - **Safe preview/apply workflow** — matched/new/conflict plan, fill-empty defaults, explicit overwrite flags, automatic SQLite backups and audit trail.
+- **Database scope selectors (Export + Import)** — check which databases to export or match/update; CLI `--db-scope DB[,DB]` accepts labels/slugs; single-database updates never touch unselected databases.
+- **CoPOS 4.1 XLSX import** — desktop bridge parses `.xlsx`/`.xlsm` exports (`copos_xlsx.py`), applying only the selected fields; `.xls` is refused with a convert-to-xlsx hint.
+- **Counts compare/apply GUI** — desktop Import tab has Compare counts / Apply counts with the same duplicate-best-stock rule as the web bridge, range-limited to the selected databases and backed up.
+- **Export ZIP + mapping reset** — Save ZIP… packages generated CoPOS files; Reset auto codes restores deterministic category mappings.
 - **Field/heading-only imports** — select local fields or exact CoPOS headings (e.g. `--fields "Unit SRP"`, `--fields "Vendor Code"`, `--fields "Unit Cost"`, or the GUI presets) without touching other columns; combine with `--overwrite` to amend existing vendor/cost/price values and `--no-new` to update existing entries only.
 - **Current barcode-inventory schema support** — reads vendor/srp/cost/shelf+back schema with legacy manufacturer/lowest/highest fallback; exports Unit SRP from SRP and Unit Cost from local Cost when present; count/quantity imports keep `shelf_stock + back_stock = quantity_on_hand` (preserving back stock).
 - **Duplicate handling and category mapping** — merges duplicate GTINs across aisle DBs and keeps editable CoPOS category codes/departments/margins.
@@ -408,14 +420,14 @@ Tables: `copos_items`, `copos_categories`, `sales`, `sale_lines`,
 | `copos_bridge_cli.py` | Argparse CLI over the same translator |
 | `copos-mapping.example.json` | Template for the git-ignored `copos-mapping.json` |
 | `samples/` | Synthetic example CoPOS files in every supported layout |
-| `test_copos_bridge.py` | 39 offline tests: normalisation, codecs, store, export, mapping, import plan/apply/overwrite, field/heading-only selection, counts, TLOG, current-schema compatibility, CLI, GUI smoke |
+| `test_copos_bridge.py` | 42 offline tests: normalisation, codecs, store, export, mapping, import plan/apply/overwrite, field/heading-only selection, counts, TLOG, current-schema compatibility, CLI, GUI smoke |
 | `test_integration_copos_sim.py` | Round-trip integration against sibling `../copos-sim` (skipped if absent) |
 | `copos-bridge.db`, `copos-mapping.json`, `copos-out/` | Runtime files (git-ignored) |
 
 ## Tests
 
 ```bash
-python3 -m unittest test_copos_bridge -v          # 39 tests (GUI skipped without display)
+python3 -m unittest test_copos_bridge -v          # 42 tests (GUI skipped without display)
 xvfb-run -a python3 -m unittest test_copos_bridge -v   # includes GUI smoke
 python3 -m unittest test_integration_copos_sim -v      # 1 test; needs ../copos-sim sibling
 ```

@@ -71,7 +71,14 @@ def cmd_export(args) -> int:
     bdir = _barcode_dir(args)
     mp = args.mapping or tr.default_mapping_path()
     out = args.out or os.path.join(os.path.dirname(os.path.abspath(__file__)), "copos-out")
-    manifest = tr.export_files(bdir, mp, out, prefix=args.prefix)
+    try:
+        cat = tr.load_local_catalog(bdir)
+        scope = tr.resolve_database_scope(cat, getattr(args, "db_scope", None))
+        cat = tr.filter_catalog(cat, scope) if scope is not None else cat
+        manifest = tr.export_files(bdir, mp, out, catalog=cat, prefix=args.prefix)
+    except ValueError as exc:
+        print(f"ERROR: {exc}")
+        return 2
     s = manifest["summary"]
     print(f"Wrote CoPOS files to {os.path.abspath(out)}")
     for kind, path in manifest["files"].items():
@@ -118,9 +125,15 @@ def cmd_import_items(args) -> int:
         if args.fields is not None:
             print(f"Fields: {tr.field_selection_label(selected_fields)}")
         for path in args.files:
-            kind = fmt.detect_kind(path)
+            low = path.lower()
+            kind = "items" if low.endswith((".xlsx", ".xlsm")) else fmt.detect_kind(path)
             print(f"Importing {os.path.basename(path)} (detected: {kind})")
-            if kind == "categories":
+            if kind == "items" and low.endswith((".xlsx", ".xlsm")):
+                items, meta = tr.parse_copos_items_xlsx_file(path)
+                res = store.upsert_items(items, source_file=os.path.basename(path))
+                res["parsed"] = len(items)
+                print(f"  XLSX parsed={len(items)} sheet={meta.get('sheet', '')}")
+            elif kind == "categories":
                 res = tr.import_categories_file(path, store)
             elif kind == "pricing":
                 res = tr.import_pricing_file(path, store)
@@ -142,9 +155,33 @@ def cmd_import_items(args) -> int:
         # convert store rows to plan input shape
         plan_input = [_store_row_to_item(r) for r in staged]
         cat = tr.load_local_catalog(bdir)
+        try:
+            scope = tr.resolve_database_scope(cat, args.db_scope)
+        except ValueError as exc:
+            print(f"ERROR: {exc}")
+            return 2
+        if scope is not None:
+            print(f"Database scope: {', '.join(scope)}")
         cats_by_code = {c["code"]: dict(c) for c in store.categories()}
         plan = tr.build_import_plan(plan_input, cat, mapping, cats_by_code,
-                                    fields=selected_fields)
+                                    fields=selected_fields, db_slugs=scope)
+        target_label = args.target_label
+        if scope is not None:
+            scope_dbs = [d for d in cat["databases"]
+                         if (d.get("slug") or "") in set(scope)]
+            scope_labels = {(d.get("label") or "") for d in scope_dbs}
+            scope_slugs = {d.get("slug") or "" for d in scope_dbs}
+            if target_label:
+                existing_target = next(
+                    (d for d in cat["databases"]
+                     if target_label in (d.get("label"), d.get("slug"))), None)
+                if existing_target and existing_target.get("slug") not in set(scope):
+                    print(f"ERROR: target database {target_label!r} is outside --db-scope")
+                    return 2
+            elif plan.get("entries") and any(e["status"] == "new" for e in plan["entries"]):
+                if scope_labels:
+                    target_label = scope_dbs[0].get("label")
+                    print(f"Defaulting target database to selected database: {target_label}")
         c = plan["counts"]
         print(f"Plan: {c['matched']} matched, {c['new']} new, "
               f"{c['conflicts']} field conflicts, {c['duplicate_copos']} CoPOS duplicates")
@@ -165,7 +202,7 @@ def cmd_import_items(args) -> int:
             _print_json(plan)
         if args.apply:
             res = tr.apply_import_plan(
-                plan, bdir, target_label=args.target_label, mapping=mapping,
+                plan, bdir, target_label=target_label, mapping=mapping,
                 overwrite=args.overwrite, overwrite_qty=args.overwrite_qty,
                 apply_new=not args.no_new, store=store)
             print(f"Applied: {res['added']} added, {res['updated']} updated, "
@@ -231,8 +268,13 @@ def cmd_counts(args) -> int:
     store = _store(args)
     try:
         cat = tr.load_local_catalog(bdir)
+        try:
+            scope = tr.resolve_database_scope(cat, getattr(args, "db_scope", None))
+        except ValueError as exc:
+            print(f"ERROR: {exc}")
+            return 2
         pricing = tr.MappingConfig(args.mapping or tr.default_mapping_path())
-        comp = tr.compare_counts(store, cat, pricing, count_month=args.month)
+        comp = tr.compare_counts(store, cat, pricing, count_month=args.month, db_slugs=scope)
         t = comp["totals"]
         print(f"Count month: {comp['count_month'] or '(none)'}  matched={t['matched']} "
               f"unknown={t['unknown']} variances={t['variance_rows']}  "
@@ -312,6 +354,8 @@ def main(argv=None) -> int:
     common(sp)
     sp.add_argument("--out", help="output directory (default ./copos-out)")
     sp.add_argument("--prefix", default="001", help="### suffix for ITEMS###.TXT / IPTMP###.TXT")
+    sp.add_argument("--db-scope", action="append", metavar="DB[,DB...]",
+                    help="only export these inventory database labels or slugs (default all)")
     sp.set_defaults(func=cmd_export)
 
     sp = sub.add_parser("classify", help="detect the CoPOS layout of one or more files")
@@ -343,6 +387,8 @@ def main(argv=None) -> int:
     sp.add_argument("--overwrite", action="store_true", help="replace differing existing fields")
     sp.add_argument("--overwrite-qty", action="store_true", help="also apply CoPOS on-hand quantities")
     sp.add_argument("--no-new", action="store_true", help="do not create new items")
+    sp.add_argument("--db-scope", action="append", metavar="DB[,DB...]",
+                    help="only match/update these inventory database labels or slugs (default all; comma/repeat)")
     sp.set_defaults(func=cmd_import_items)
 
     sp = sub.add_parser("fields", help="list importable fields and CoPOS column headings")
@@ -359,6 +405,8 @@ def main(argv=None) -> int:
     sp.add_argument("files", nargs="+")
     sp.add_argument("--month", help="count month YYYY-MM to compare (default latest import)")
     sp.add_argument("--apply", action="store_true", help="set matched local quantities to counted values")
+    sp.add_argument("--db-scope", action="append", metavar="DB[,DB...]",
+                    help="only compare/apply these inventory database labels or slugs (default all)")
     sp.set_defaults(func=lambda a: _import_counts_dispatch(a, p))
 
     sp = sub.add_parser("import-file", help="import any CoPOS file (categories/pricing/sale/movement/counts/TLOG)")
@@ -371,6 +419,8 @@ def main(argv=None) -> int:
     common(sp)
     sp.add_argument("--month", help="count month YYYY-MM")
     sp.add_argument("--apply", action="store_true", help="update local quantities to counted values")
+    sp.add_argument("--db-scope", action="append", metavar="DB[,DB...]",
+                    help="only compare/apply these inventory database labels or slugs (default all)")
     sp.set_defaults(func=cmd_counts)
 
     sp = sub.add_parser("report", help="sales/TLOG summary from the staging store")
@@ -397,7 +447,12 @@ def _import_counts_dispatch(args, parser) -> int:
             res = tr.import_counts_file(path, store)
             print(f"{os.path.basename(path)}: rows={res['rows']} month={res['count_month'] or '(none)'}")
         cat = tr.load_local_catalog(bdir)
-        comp = tr.compare_counts(store, cat, count_month=args.month)
+        try:
+            scope = tr.resolve_database_scope(cat, getattr(args, "db_scope", None))
+        except ValueError as exc:
+            print(f"ERROR: {exc}")
+            return 2
+        comp = tr.compare_counts(store, cat, count_month=args.month, db_slugs=scope)
         t = comp["totals"]
         print(f"Count month: {comp['count_month'] or '(none)'}  matched={t['matched']} "
               f"unknown={t['unknown']} variances={t['variance_rows']}  "

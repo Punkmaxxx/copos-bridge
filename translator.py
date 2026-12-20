@@ -454,7 +454,7 @@ def load_local_catalog(barcode_dir: str) -> dict:
         except sqlite3.Error as exc:
             databases.append({"label": label, "file": path, "error": str(exc), "count": 0})
             continue
-        databases.append({"label": label, "file": path, "count": count})
+        databases.append({"label": label, "file": path, "slug": stem, "count": count})
     return {"backend": "barcode_inventory", "database_files": ordered_paths,
             "databases": databases, "rows": rows, "categories": sorted(categories)}
 
@@ -693,8 +693,7 @@ BOOL_ITEM_FIELDS = ("food_item", "random_weight", "ebt_eligible", "discountable"
                     "taxable", "shelf_tags", "active")
 
 
-def parse_copos_items_file(path: str) -> list[dict]:
-    raw_rows = fmt.parse_table_file(path, fmt.ITEM_COLUMNS)
+def _normalize_copos_item_rows(raw_rows: list[dict]) -> list[dict]:
     rows: list[dict] = []
     for raw in raw_rows:
         code = nz.clean_text(raw.get("code", ""))
@@ -749,6 +748,17 @@ def parse_copos_items_file(path: str) -> list[dict]:
             d[f] = nz.yn(raw.get(f, ""), "Y" if f in ("food_item", "active") else "N")
         rows.append(d)
     return rows
+
+
+def parse_copos_items_file(path: str) -> list[dict]:
+    return _normalize_copos_item_rows(fmt.parse_table_file(path, fmt.ITEM_COLUMNS))
+
+
+def parse_copos_items_xlsx_file(path: str) -> tuple[list[dict], dict]:
+    """Parse a CoPOS 4.1 Item Database XLSX into normalised staging rows."""
+    import copos_xlsx
+    meta, raw_rows = copos_xlsx.read_copos_item_xlsx(path)
+    return _normalize_copos_item_rows(raw_rows), meta
 
 
 def _count_month_from_path(path: str) -> str:
@@ -908,9 +918,72 @@ def _comparable_price(v) -> float | None:
     return round(n, 2)
 
 
+def filter_catalog(catalog: dict, source_slugs=None, labels=None) -> dict:
+    """Return a catalog view restricted to selected databases (slugs or labels)."""
+    if source_slugs is None and labels is None:
+        return catalog
+    wanted = {str(x).strip().lower() for x in (source_slugs or []) if str(x).strip()}
+    wanted_labels = {str(x).strip().lower() for x in (labels or []) if str(x).strip()}
+    if not wanted and not wanted_labels:
+        return {**catalog, "databases": [], "rows": [], "categories": []}
+    def _norm(x): return re.sub(r"[^a-z0-9]+", "-", str(x).lower()).strip("-")
+    def _row_match(r: dict) -> bool:
+        slug = str(r.get("source_slug") or "").lower()
+        label = str(r.get("source_db") or "").lower()
+        return (slug in wanted or label in wanted_labels or
+                any(slug == _norm(w) for w in wanted) or
+                any(_norm(label) == _norm(x) for x in wanted_labels))
+    rows = [r for r in catalog.get("rows", []) if _row_match(r)]
+    dbs = []
+    for d in catalog.get("databases", []):
+        slug = str(d.get("slug") or os.path.splitext(os.path.basename(d.get("file", "")))[0])
+        label = str(d.get("label") or "")
+        if (slug.lower() in wanted or label.lower() in wanted_labels or
+                any(slug.lower() == _norm(w) for w in wanted) or
+                any(_norm(label) == _norm(x) for x in wanted_labels)):
+            dbs.append(d)
+    cats = sorted({r.get("category") for r in rows if r.get("category")})
+    return {**catalog, "databases": dbs, "rows": rows, "categories": cats}
+
+
+def resolve_database_scope(catalog: dict, values) -> list[str] | None:
+    """Resolve database labels/slugs/indices to source slugs (None = all)."""
+    if values is None:
+        return None
+    if isinstance(values, str):
+        values = [values]
+    tokens = []
+    for v in values:
+        for part in str(v).split(","):
+            if part.strip():
+                tokens.append(part.strip())
+    if not tokens:
+        return None
+    def _norm(x): return re.sub(r"[^a-z0-9]+", "-", str(x).lower()).strip("-")
+    dbs = catalog.get("databases", [])
+    slugs, unknown = [], []
+    for tok in tokens:
+        if _norm(tok) in ("all", "all-databases", "all databases", "*"):
+            return None
+        found = None
+        for idx, d in enumerate(dbs):
+            slug = d.get("slug") or os.path.splitext(os.path.basename(d.get("file", "")))[0]
+            if tok == str(idx + 1) or _norm(tok) in (_norm(slug), _norm(d.get("label", ""))):
+                found = slug
+                break
+        if found is None:
+            unknown.append(tok)
+        elif found not in slugs:
+            slugs.append(found)
+    if unknown:
+        valid = ", ".join(str(d.get("label", d.get("slug", ""))) for d in dbs)
+        raise ValueError(f"Unknown database(s): {', '.join(unknown)}. Valid: {valid or '(none)'}")
+    return slugs
+
+
 def build_import_plan(copos_items: list[dict], catalog: dict, mapping: MappingConfig,
                       categories_by_code: dict | None = None,
-                      fields=None) -> dict:
+                      fields=None, db_slugs=None) -> dict:
     """Match CoPOS items to local rows and compute a previewable change plan.
 
     Statuses per canonical key:
@@ -929,7 +1002,12 @@ def build_import_plan(copos_items: list[dict], catalog: dict, mapping: MappingCo
 
     local_by_key: dict[str, list[dict]] = {}
     local_by_alt_form: dict[str, list[dict]] = {}
-    for r in catalog["rows"]:
+    allowed_slugs = {str(x).lower() for x in db_slugs} if db_slugs else None
+    local_rows = catalog["rows"]
+    if allowed_slugs is not None:
+        local_rows = [r for r in catalog["rows"]
+                      if str(r.get("source_slug", "")).lower() in allowed_slugs]
+    for r in local_rows:
         key = r["canonical_key"]
         if not key:
             continue
@@ -1008,9 +1086,10 @@ def build_import_plan(copos_items: list[dict], catalog: dict, mapping: MappingCo
             counts["conflicts"] += len(e["conflicts"])
         counts["duplicate_copos"] += len(e.get("duplicates_copos", []))
     return {"entries": entries, "counts": counts,
-            "local_rows": len(catalog["rows"]),
+            "local_rows": len(local_rows),
             "local_categories": catalog["categories"],
-            "selected_fields": selected_fields}
+            "selected_fields": selected_fields,
+            "db_slugs": list(db_slugs) if db_slugs else None}
 
 
 def _copos_category_local(code: str, rev_cats: dict[str, str],
@@ -1219,6 +1298,12 @@ def apply_import_plan(plan: dict, barcode_dir: str,
         target_path = barcode_dir
     else:
         target_path = os.path.join(barcode_dir, _slug(target_label) + ".db")
+        plan_scope = plan.get("db_slugs")
+        if (apply_new and plan_scope and os.path.exists(target_path)
+                and _slug(target_label) not in {_slug(x) for x in plan_scope}):
+            raise ValueError(
+                f"Target database {target_label!r} is outside the selected import scope "
+                f"({', '.join(plan_scope)}). Pick a selected database or a new label.")
     ts = now_iso()
     today = ts[:10]
     local_target_label = ("CoPOS Simulator" if copos_target else display_label(_slug(target_label)))
@@ -1685,12 +1770,17 @@ IMPORT_HANDLERS = {
 # Inventory count comparison (CoPOS counts vs local QOH)
 # ---------------------------------------------------------------------------
 def compare_counts(store: BridgeStore, catalog: dict, mapping: MappingConfig | None = None,
-                   count_month: str | None = None) -> dict:
+                   count_month: str | None = None, db_slugs=None) -> dict:
     rows = store.counts(count_month or None)
     if count_month:
         rows = [r for r in rows if r["count_month"] == count_month]
     local_by_key: dict[str, list[dict]] = {}
-    for r in catalog["rows"]:
+    allowed_slugs = {str(x).lower() for x in db_slugs} if db_slugs else None
+    local_rows = catalog["rows"]
+    if allowed_slugs is not None:
+        local_rows = [r for r in catalog["rows"]
+                      if str(r.get("source_slug", "")).lower() in allowed_slugs]
+    for r in local_rows:
         if r["canonical_key"]:
             local_by_key.setdefault(r["canonical_key"], []).append(r)
     entries = []
@@ -1731,7 +1821,7 @@ def compare_counts(store: BridgeStore, catalog: dict, mapping: MappingConfig | N
             ],
         })
     return {"count_month": latest_month, "entries": entries, "totals": totals,
-            "local_catalog_rows": len(catalog["rows"])}
+            "local_catalog_rows": len(local_rows)}
 
 
 def apply_counts(comparison: dict, barcode_dir: str,

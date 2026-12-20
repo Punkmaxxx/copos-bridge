@@ -1941,3 +1941,180 @@ class CoPosSimDatabaseBackendTests(unittest.TestCase):
             self.assertEqual(self._item(A_CODE)["qty_on_hand"], 42.0)
         finally:
             store.close()
+
+
+class DatabaseScopeAndSequentialFieldTests(unittest.TestCase):
+    def test_database_scope_and_sequential_price_vendor_cost_preserve_all_fields(self):
+        tmp = tempfile.mkdtemp(prefix="cb-scope-seq-")
+        try:
+            bdir = os.path.join(tmp, "databases")
+            build_local_fixture(bdir)
+            cat = tr.load_local_catalog(bdir)
+            self.assertEqual(len(cat["databases"]), 2)
+            mapping = tr.MappingConfig(os.path.join(tmp, "mapping.json"))
+            scope_path = os.path.join(tmp, "ITEMS001.TXT")
+            fmt.write_table_file(scope_path, fmt.ITEM_COLUMNS, [
+                copos_row(code=D_CODE, description="Duplicate Chips", unit_srp="9.99",
+                          unit_cost="5.00", vendor_code="ACME"),
+            ], preamble=fmt.item_preamble())
+            rows = tr.parse_copos_items_file(scope_path)
+            # Scope: dairy only -> duplicate D_CODE matches the dairy row only.
+            d_key = nz.canonical_code(D_CODE)
+            dairy_plan = tr.build_import_plan(rows, cat, mapping, fields=["price"], db_slugs=["dairy"])
+            d_entry = next(e for e in dairy_plan["entries"] if e["canonical_key"] == d_key)
+            self.assertEqual(d_entry["local"]["db"], "Dairy")
+            chips_plan = tr.build_import_plan(rows, cat, mapping, fields=["price"], db_slugs=["chips"])
+            d_entry2 = next(e for e in chips_plan["entries"] if e["canonical_key"] == d_key)
+            self.assertEqual(d_entry2["local"]["db"], "Chips")
+            self.assertLess(dairy_plan["local_rows"], len(cat["rows"]))
+            # Scope apply touches only the selected database.
+            bdir2 = os.path.join(tmp, "databases2")
+            build_local_fixture(bdir2)
+            cat2 = tr.load_local_catalog(bdir2)
+            plan2 = tr.build_import_plan(rows, cat2, mapping, fields=["price"], db_slugs=["dairy"])
+            res = tr.apply_import_plan(plan2, bdir2, apply_new=False, overwrite=True)
+            self.assertGreaterEqual(res["updated"], 1)
+            self.assertTrue(os.path.isdir(res["backup_dir"]))
+            # only copied files touched are dairy.db
+            backed = os.listdir(res["backup_dir"])
+            self.assertEqual(backed, ["dairy.db"])
+
+            # Sequential price -> vendor/cost imports must preserve every field.
+            db = os.path.join(tmp, "copos-sim.db")
+            c = sqlite3.connect(db)
+            c.executescript(CoPosSimDatabaseBackendTests.SCHEMA)
+            c.execute("INSERT INTO categories(code,description) VALUES('BEV','Beverages')")
+            c.execute(
+                "INSERT INTO items(code,description,vendor_code,unit_cost,unit_srp,qty_on_hand,item_int,active) "
+                "VALUES(?,?,?,?,?,?,?,?)", (A_CODE, "Cola", "", None, None, 24.0, 10, "Y"))
+            c.commit(); c.close()
+            self.assertEqual(tr.resolve_database_scope(cat, ["Dairy"]), ["dairy"])
+            with self.assertRaises(ValueError):
+                tr.resolve_database_scope(cat, ["NoSuchDb"])
+
+            def items_file(name, **fields):
+                p = os.path.join(tmp, name)
+                fmt.write_table_file(p, fmt.ITEM_COLUMNS, [copos_row(code=A_CODE, description="Cola", **fields)],
+                                     preamble=fmt.item_preamble())
+                return tr.parse_copos_items_file(p)
+
+            price_rows = items_file("ITEMS-P.TXT", unit_srp="8.99")
+            cat_db = tr.load_local_catalog(db)
+            p_plan = tr.build_import_plan(price_rows, cat_db, mapping, fields=["Unit SRP"])
+            r1 = tr.apply_import_plan(p_plan, db, apply_new=False, overwrite=True)
+            self.assertEqual(r1["updated"], 1)
+            cat_db = tr.load_local_catalog(db)
+            vc_rows = items_file("ITEMS-VC.TXT", vendor_code="ACME", unit_cost="5.25")
+            vc_plan = tr.build_import_plan(vc_rows, cat_db, mapping, fields=["Vendor Code", "Unit Cost"])
+            r2 = tr.apply_import_plan(vc_plan, db, apply_new=False, overwrite=True)
+            self.assertEqual(r2["updated"], 1)
+            c = sqlite3.connect(db); c.row_factory = sqlite3.Row
+            row = dict(c.execute("SELECT vendor_code, unit_cost, unit_srp FROM items WHERE code=?", (A_CODE,)).fetchone())
+            c.close()
+            self.assertEqual(row, {"vendor_code": "ACME", "unit_cost": 5.25, "unit_srp": 8.99})
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+class GuiScopeCountsAndXlsxTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="cb-gui-scope-")
+        try:
+            import tkinter as tk
+            r = tk.Tk(); r.withdraw(); r.destroy()
+        except Exception as exc:  # noqa: BLE001
+            shutil.rmtree(self.tmp, ignore_errors=True)
+            self.skipTest(f"no display available for Tk: {exc}")
+        self.bdir = os.path.join(self.tmp, "databases")
+        build_local_fixture(self.bdir)
+        self.mapping = os.path.join(self.tmp, "mapping.json")
+        self.store = os.path.join(self.tmp, "bridge.db")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _pump(self, app, seconds=0.15):
+        import time
+        end = time.time() + seconds
+        while time.time() < end:
+            app.update(); time.sleep(0.01)
+
+    def test_gui_scope_restricts_preview_and_counts_apply(self):
+        import bridge_app
+        app = bridge_app.BridgeApp(barcode_dir=self.bdir, mapping_path=self.mapping,
+                                   store_path=self.store)
+        try:
+            self._pump(app)
+            self.assertIsNone(app.selected_database_slugs())  # all checked by default
+            self.assertEqual(set(app.db_scope_vars), {"chips", "dairy"})
+            app.db_scope_vars["chips"].set(False)
+            app._on_db_scope_changed()
+            self._pump(app)
+            self.assertEqual(app.selected_database_slugs(), ["dairy"])
+            self.assertEqual(len(app._export_catalog["databases"]), 1)
+            self.assertEqual(app._export_catalog["databases"][0]["label"], "Dairy")
+            # Import preview match for duplicate D_CODE is limited to Dairy.
+            scope_file = os.path.join(self.tmp, "ITEMS001.TXT")
+            fmt.write_table_file(scope_file, fmt.ITEM_COLUMNS, [
+                copos_row(code=D_CODE, description="Duplicate Chips", unit_srp="9.99"),
+            ], preamble=fmt.item_preamble())
+            app.add_import_files([scope_file])
+            app.set_import_fields(["price"])
+            app.apply_new_var.set(False)
+            app.target_var.set("Dairy")
+            plan = app.preview_import()
+            self._pump(app)
+            entry = next(e for e in plan["entries"] if e["canonical_key"] == nz.canonical_code(D_CODE))
+            self.assertEqual(entry["status"], "matched")
+            self.assertEqual(entry["local"]["db"], "Dairy")
+            # Counts compare/apply from GUI with the same database scope.
+            counts_file = os.path.join(self.tmp, "IN202612.TXT")
+            fmt.write_table_file(counts_file, fmt.COUNT_COLUMNS, [
+                {"code": D_CODE, "quantity": "9", "break_pack": "", "description": "Duplicate Chips"},
+                {"code": A_CODE, "quantity": "5", "break_pack": "", "description": "Chips only"},
+            ])
+            app.clear_import_files()
+            app.add_import_files([counts_file])
+            app.preview_import()
+            self._pump(app)
+            comp = app.compare_counts_preview()
+            self._pump(app)
+            self.assertEqual(comp["totals"]["matched"], 1)  # A_CODE ignored (outside Dairy)
+            d_entry = next(e for e in comp["entries"] if e["item_code"] == D_CODE)
+            self.assertEqual(d_entry["status"], "variance")
+            self.assertEqual(d_entry["local"]["db"], "Dairy")
+            res = app.apply_counts_import()
+            self._pump(app)
+            self.assertNotIn("error", res)
+            self.assertEqual(res["updated"], 1)
+            c = sqlite3.connect(os.path.join(self.bdir, "dairy.db"))
+            self.assertEqual(c.execute("SELECT quantity_on_hand FROM products WHERE upc=?", (D_CODE,)).fetchone()[0], 9)
+            c.close()
+            c2 = sqlite3.connect(os.path.join(self.bdir, "chips.db"))
+            self.assertEqual(c2.execute("SELECT quantity_on_hand FROM products WHERE upc=?", (A_CODE,)).fetchone()[0], 24)
+            c2.close()
+        finally:
+            try: app.destroy()
+            except Exception: pass
+
+    def test_parse_copos_items_xlsx_roundtrip(self):
+        import zipfile
+        path = os.path.join(self.tmp, "items.xlsx")
+        cols = ["UPC/PLU", "Description", "Vendor Code", "Unit Cost", "Unit SRP", "Inventory QOH", "Active"]
+        row_vals = [A_CODE, "Cola 12pk", "ACME", "5.25", "8.99", "24", "Y"]
+        def cell(c, r, v):
+            return f'<c r="{c}{r}" t="inlineStr"><is><t>{v}</t></is></c>'
+        row1 = "".join(cell(chr(65+i), 1, h) for i, h in enumerate(cols))
+        row2 = "".join(cell(chr(65+i), 2, v) for i, v in enumerate(row_vals))
+        sheet = f'<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1">{row1}</row><row r="2">{row2}</row></sheetData></worksheet>'
+        with zipfile.ZipFile(path, "w") as z:
+            z.writestr("xl/workbook.xml", '<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheets><sheet name="Items" sheetId="1"/></sheets></workbook>')
+            z.writestr("xl/worksheets/sheet1.xml", sheet)
+        items, meta = tr.parse_copos_items_xlsx_file(path)
+        self.assertEqual(len(items), 1)
+        row = items[0]
+        self.assertEqual(row["canonical_key"], nz.canonical_code(A_CODE))
+        self.assertEqual(row["unit_srp"], 8.99)
+        self.assertEqual(row["unit_cost"], 5.25)
+        self.assertEqual(row["vendor_code"], "ACME")
+        self.assertEqual(row["qty_on_hand"], 24.0)
