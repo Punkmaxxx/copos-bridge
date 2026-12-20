@@ -26,7 +26,7 @@ Everything is stdlib-only Python 3.10+; runtime data is git-ignored.
 
 - Working tree on `main`, docs current with a concise **Features** list in
   `README.md` and architecture/decisions here.
-- Tests: `test_copos_bridge.py` **32 tests pass** (2 GUI/display skips headless;
+- Tests: `test_copos_bridge.py` **35 tests pass** (2 GUI/display skips headless;
   run under `xvfb-run` for GUI smoke), `test_integration_copos_sim.py` **1 test
   pass**, companion `copos-sim` **42 tests pass** (all under `xvfb-run`;
   6 GUI/display subtests skipped headless).
@@ -42,9 +42,10 @@ Everything is stdlib-only Python 3.10+; runtime data is git-ignored.
   duplicate row as the web bridge (previously first listed), and filling an
   existing target row with an empty `srp` on the current barcode schema now
   maps the planned `lowest_price` correctly (legacy `lowest_price`/`highest_price`
-  DBs unchanged); added regression tests (`test_copos_bridge.py` 32 tests).
+  DBs unchanged); added regression tests (`test_copos_bridge.py` 35 tests).
 
 - **Second audit fixes (2026-12-19):** matched rows now resolve staged category-file descriptions (filling empty local categories and surfacing conflicts) and show the category display in preview; TLOG parsing groups headers/lines by type/date/doc number (interleaved records no longer mis-group) and stages orphan lines with synthetic headers; return `time` uses `return_time`, numeric field parsing is tolerant of non-numeric values, mixed WAL/SHM files are copied in backup fallback, `apply_import_plan` commits all touched DBs once at the end, GUI invalidates/re-previews stale plans when files/fields/target change, and category display/duplicate rank numeric comparison/URI escaping are fixed. New tests cover interleaving, orphans and staged-category fills.
+- **Vendor/cost field imports (2026-12-20):** added `vendor` (CoPOS `Vendor Code` / `Vendor` / `Vendor Name`) and `cost` (`Unit Cost` / `Cost`) to `FIELD_SPECS` alongside the existing fields. Matched rows fill empty vendor/cost and report differing values as conflicts; `--overwrite`/GUI overwrite amends them, while `--no-new`/Create new items off keeps changes to existing entries. New rows filled by restricted selections include only selected keys; legacy DBs without vendor/cost columns are gated by schema capability (vendor maps to manufacturer where applicable). GUI Import tab now uses an 8-checkbox 4x2 grid with Vendors only / Costs only / Prices only / All fields presets and adds our/CoPOS vendor and cost columns to the preview. Web bridge has the same checkboxes/presets and API field handling. Tests: `test_copos_bridge.py` **35 tests** + integration 1; web `npm test` **57/57**. Live-tested vendor-only and cost-only updates on disposable D1 and amended existing vendor/cost without touching price.
 - **Web version (2026-12-19):** bridge also runs in the
   `spoilage-tracker/web` Worker/D1 site at
   `https://spoiled-rotten.date/co-pos/bridge/` (portal `/co-pos/`). Exports the
@@ -57,7 +58,7 @@ Everything is stdlib-only Python 3.10+; runtime data is git-ignored.
   6.49; new target DB creation as admin; counts 8→9 with shelf/back 7/2;
   unknown count not found). Web limits: no TLOG/sale-file/movement import,
   category writes to inventory, live CoPOS sync; new DB creation requires
-  admin. Web tests `npm test` 54/54 include shared codec coverage
+  admin. Web tests `npm test` 57/57 include shared codec coverage
   (`tests/copos.test.mjs`). Desktop suite unchanged at 29 (2 GUI skips; 31 with
   display) + integration 1. See `spoilage-tracker/web/README.md` → "CoPOS area".
 - Latest local real-catalog dry run: 1,200 products → 1,197 CoPOS items / 38
@@ -145,8 +146,9 @@ templates (no CoPOS source/binaries are included here):
    `detect_kind` checks item-template headers (Item Category Code / Department
    #) before sale-file headers. Fixed in both repos' codecs (they each carry a
    copy for independence).
-10. **Field/heading-only imports**: `FIELD_SPECS` maps six local fields
-    (`title`, `brand`, `category`, `size`, `price`, `qty_on_hand`) to their
+10. **Field/heading-only imports**: `FIELD_SPECS` maps eight local fields
+    (`title`, `brand`, `vendor`, `category`, `size`, `price`, `cost`,
+    `qty_on_hand`) to their
     local columns and accepted CoPOS headings/aliases.
     `resolve_field_selection()` accepts keys/headings/aliases (comma strings,
     lists, repeated CLI flags; `None`/`all` → all fields; `[]`/unknown raise
@@ -158,8 +160,8 @@ templates (no CoPOS source/binaries are included here):
     the summary/audit, and only fill-empty updates existing target rows for
     keys present in the new-product dict. CLI: `import-items` accepts
     `--fields/--headings/--only` (`action="append"`), plus a `fields`
-    subcommand listing the mapping. GUI: six `field_vars` checkbuttons + `All
-    fields`/`Prices only` presets; `selected_import_fields()` returns sorted
+    subcommand listing the mapping. GUI: eight `field_vars` checkbuttons + `All
+    fields`/`Vendors only`/`Costs only`/`Prices only` presets; `selected_import_fields()` returns sorted
     keys or None (all); `set_import_fields()` handles programmatic/heading
     selections; `apply_import()` re-previews automatically if the ticked
     selection differs from the stored plan. New-item rows created under a
@@ -184,8 +186,8 @@ templates (no CoPOS source/binaries are included here):
   Fixed by shortening header subtitle, widening mapping code column to 135px,
   widening import preview columns/action to 240px, setting summary
   `wraplength=1140`, re-labelling "CoPOS code (max 8)". The Import tab gained
-  the field-selection row (six checkboxes + All fields / Prices only presets +
-  heading hint line); re-checked via Xvfb screenshot with Prices-only ticked:
+  the field-selection row (eight checkboxes + All fields / Vendors only /
+  Costs only / Prices only presets + heading hint line); re-checked via Xvfb screenshot with Prices-only ticked:
   all controls visible/aligned, no overlap, preview table scrolls horizontally.
   Re-verify after any layout change via `/tmp` screenshot recipe (ffmpeg
   x11grab crop to `winfo_rootx/rooty/width/height`).
@@ -195,7 +197,7 @@ templates (no CoPOS source/binaries are included here):
 
 ## Verification status
 
-- `python3 -m unittest test_copos_bridge -v` — **32 tests, pass**
+- `python3 -m unittest test_copos_bridge -v` — **35 tests, pass**
   (`xvfb-run` for GUI smoke; headless skips just that test). Field-selection
   tests cover heading resolution, price-only plan/apply/overwrite (including
   qty untouched even with `--overwrite-qty` unless Qty is selected), qty-only

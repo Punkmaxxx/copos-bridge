@@ -275,23 +275,33 @@ class BridgeApp(tk.Tk):
                  font=(self.ui_font, 10)).pack(side="left")
         self.field_vars: dict[str, tk.BooleanVar] = {}
         self.field_checks: dict[str, ttk.Checkbutton] = {}
-        for key in tr.ALL_IMPORT_FIELDS:
+        field_grid = tk.Frame(fields_row, bg=PANEL)
+        field_grid.pack(side="left")
+        for idx, key in enumerate(tr.ALL_IMPORT_FIELDS):
             spec = tr.FIELD_SPECS[key]
             var = tk.BooleanVar(value=True)
-            cb = ttk.Checkbutton(fields_row, text=spec.get("gui_label", spec["label"]), variable=var)
-            cb.pack(side="left", padx=(10, 2))
+            cb = ttk.Checkbutton(field_grid, text=spec.get("gui_label", spec["label"]), variable=var)
+            cb.grid(row=idx // 4, column=idx % 4, sticky="w", padx=(8, 4), pady=0)
             self.field_vars[key] = var
             self.field_checks[key] = cb
-        ttk.Button(fields_row, text="Prices only",
-                   command=self._select_prices_only).pack(side="right")
-        ttk.Button(fields_row, text="All fields",
-                   command=self._select_all_fields).pack(side="right", padx=6)
+        btns = tk.Frame(fields_row, bg=PANEL)
+        btns.pack(side="right")
+        ttk.Button(btns, text="Vendors only",
+                   command=self._select_vendors_only).pack(side="left", padx=2)
+        ttk.Button(btns, text="Costs only",
+                   command=self._select_costs_only).pack(side="left", padx=2)
+        ttk.Button(btns, text="Prices only",
+                   command=self._select_prices_only).pack(side="left", padx=2)
+        ttk.Button(btns, text="All fields",
+                   command=self._select_all_fields).pack(side="left", padx=2)
         self.fields_hint = tk.Label(
             opts,
             text="CoPOS headings → fields:  Description → Title · Brand Code → Brand · "
-                 "Item Category Code → Category · Pack Size → Size · Unit SRP → Price · "
-                 "Inventory QOH → Qty (untick anything you don't want written)",
-            bg=PANEL, fg=MUTED, font=(self.ui_font, 9), anchor="w", justify="left")
+                 "Vendor Code → Vendor · Item Category Code → Category · Pack Size → Size · "
+                 "Unit SRP → Price · Unit Cost → Cost · Inventory QOH → Qty. "
+                 "Untick anything you don't want written; tick 'Overwrite existing fields' to amend differing vendor/cost/price values. "
+                 "To amend existing entries only, turn off 'Create new items'.",
+            bg=PANEL, fg=MUTED, font=(self.ui_font, 9), anchor="w", justify="left", wraplength=1120)
         self.fields_hint.pack(fill="x", padx=8, pady=(0, 8))
 
         prev_panel = tk.Frame(root, bg=PANEL, highlightthickness=1, highlightbackground=BORDER)
@@ -306,12 +316,15 @@ class BridgeApp(tk.Tk):
         table_wrap = tk.Frame(prev_panel, bg=PANEL)
         table_wrap.pack(fill="both", expand=True, padx=8, pady=(0, 8))
         cols = ("status", "code", "description", "our_title", "their_title",
-                "our_price", "their_price", "our_cat", "their_cat", "action")
+                "our_vendor", "their_vendor", "our_price", "their_price",
+                "our_cost", "their_cost", "our_cat", "their_cat", "action")
         self.import_tree = ttk.Treeview(table_wrap, columns=cols, show="headings", height=12)
         for col, label, width in [
             ("status", "Status", 85), ("code", "UPC / PLU", 125), ("description", "CoPOS description", 205),
             ("our_title", "Our title", 200), ("their_title", "CoPOS title", 195),
+            ("our_vendor", "Our vendor", 105), ("their_vendor", "CoPOS vendor", 105),
             ("our_price", "Ours $", 60), ("their_price", "CoPOS $", 65),
+            ("our_cost", "Ours cost $", 75), ("their_cost", "CoPOS cost $", 80),
             ("our_cat", "Our category", 115), ("their_cat", "CoPOS category", 120),
             ("action", "Planned action", 240),
         ]:
@@ -598,6 +611,12 @@ class BridgeApp(tk.Tk):
     def _select_all_fields(self):
         self.set_import_fields(None)
 
+    def _select_vendors_only(self):
+        self.set_import_fields(["vendor"])
+
+    def _select_costs_only(self):
+        self.set_import_fields(["cost"])
+
     def _select_prices_only(self):
         self.set_import_fields(["price"])
 
@@ -694,8 +713,11 @@ class BridgeApp(tk.Tk):
             self.import_tree.insert("", "end", tags=(tag,), values=(
                 status_label, e["item_code"], copos.get("description", ""),
                 local.get("title", ""), copos.get("description", ""),
+                local.get("vendor", ""), copos.get("vendor_code", ""),
                 _fmt_price(local.get("price")) if local else "",
                 _fmt_price(copos.get("unit_srp")),
+                _fmt_price(local.get("cost")) if local else "",
+                _fmt_price(copos.get("unit_cost")),
                 local.get("category", ""), e.get("copos_category_display", copos.get("category_code", "")),
                 action))
         c = plan["counts"]

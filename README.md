@@ -40,8 +40,8 @@ A cloud sibling lives in `spoilage-tracker/web` at
   across selected databases.
 - **Import ← CoPOS** — browser-parsed CoPOS 4.1 `.xlsx`, `ITEMS###.TXT`,
   `IPTMP###.TXT` (price rows), counts (`INYYYYMM.TXT`) and reference
-  ITMCAT/location files. Field/heading checkboxes (Title, Brand, Category,
-  Size, Price, Qty; presets `All fields` / `Prices only`), overwrite / qty
+  ITMCAT/location files. Field/heading checkboxes (Title, Brand, Vendor, Category,
+  Size, Price, Cost, Qty; presets `All fields` / `Vendors only` / `Costs only` / `Prices only`), overwrite / qty
   overwrite / no-new-item switches, target DB or new DB label, local preview
   of matched/new/conflicts/duplicate CoPOS rows, then batched safe apply via
   the Worker API using the shared catalog and field-update metadata. Counts
@@ -58,7 +58,7 @@ A cloud sibling lives in `spoilage-tracker/web` at
 - **Export → CoPOS files** — `ITMCAT.TXT`, 74-column `ITEMS###.TXT`, `IPTMP###.TXT` and manifest with warnings/duplicates.
 - **Import ← CoPOS files** — item exports, categories, pricing, sale files, movement reports, inventory counts and TLOG, normalised and matched to local products.
 - **Safe preview/apply workflow** — matched/new/conflict plan, fill-empty defaults, explicit overwrite flags, automatic SQLite backups and audit trail.
-- **Field/heading-only imports** — select local fields or exact CoPOS headings (e.g. `--fields "Unit SRP"` or `Prices only`) without touching other columns.
+- **Field/heading-only imports** — select local fields or exact CoPOS headings (e.g. `--fields "Unit SRP"`, `--fields "Vendor Code"`, `--fields "Unit Cost"`, or the GUI presets) without touching other columns; combine with `--overwrite` to amend existing vendor/cost/price values and `--no-new` to update existing entries only.
 - **Current barcode-inventory schema support** — reads vendor/srp/cost/shelf+back schema with legacy manufacturer/lowest/highest fallback; exports Unit SRP from SRP and Unit Cost from local Cost when present; count/quantity imports keep `shelf_stock + back_stock = quantity_on_hand` (preserving back stock).
 - **Duplicate handling and category mapping** — merges duplicate GTINs across aisle DBs and keeps editable CoPOS category codes/departments/margins.
 - **GUI and CLI** — shared `translator.py` core with Tkinter desktop app and scriptable command line.
@@ -104,9 +104,10 @@ A cloud sibling lives in `spoilage-tracker/web` at
   `copos-import.db`; never silently overwrites an existing target row).
 - **Field / heading-only imports** — restrict an import to any subset of
   fields by local field name or by the actual CoPOS column heading
-  (`--fields "Unit SRP"`, `--headings "Description,Unit SRP"`, `--only price`),
-  or untick the field checkboxes in the Import tab (`All fields` / `Prices
-  only` presets). Only selected fields are compared, filled, conflicted or
+  (`--fields "Unit SRP"`, `--fields "Vendor Code"`, `--fields "Unit Cost"`,
+  `--headings "Description,Unit SRP"`, `--only price`), or untick the field
+  checkboxes in the Import tab (`All fields` / `Vendors only` / `Costs only` /
+  `Prices only` presets). Only selected fields are compared, filled, conflicted or
   overwritten; every other local column is left untouched. Matching still uses
   UPC/alt codes, so e.g. `--fields "Unit SRP"` populates prices only. New rows
   contain just the selected fields; quantities on existing rows require
@@ -167,6 +168,9 @@ python3 copos_bridge_cli.py import-items ITEMS001.TXT --apply --target-label cop
 python3 copos_bridge_cli.py import-items ITEMS001.TXT --fields "Unit SRP"
 # prices only, overwriting existing prices, existing items only
 python3 copos_bridge_cli.py import-items ITEMS001.TXT --fields price --overwrite --no-new --apply
+# vendor or cost only, amending existing entries (no new items)
+python3 copos_bridge_cli.py import-items ITEMS001.TXT --fields "Vendor Code" --overwrite --no-new --apply
+python3 copos_bridge_cli.py import-items ITEMS001.TXT --fields "Unit Cost" --overwrite --no-new --apply
 python3 copos_bridge_cli.py fields                  # list supported fields + CoPOS headings
 
 # TLOG summary; counts comparison; apply counts
@@ -186,10 +190,11 @@ python3 copos_bridge_cli.py counts --apply
   `manifest.json` with warnings/notes and duplicate GTINs.
 - **Import ← CoPOS**: add one or more files (auto-detected by name/content),
   choose a target database label for new items, tick which fields to import
-  (`Title / Brand / Category / Size / Price / Qty`, with **All fields** and
-  **Prices only** presets — the hint line shows which CoPOS heading feeds each
-  field), **Preview import** → table of matched/new/conflict rows with our vs
-  CoPOS titles, prices, categories and planned action, then **Apply import**
+  (`Title / Brand / Vendor / Category / Size / Price / Cost / Qty`, with
+  **All fields / Vendors only / Costs only / Prices only** presets — the hint
+  line shows which CoPOS heading feeds each field), **Preview import** → table
+  of matched/new/conflict rows with our vs CoPOS titles, vendors, prices, costs,
+  categories and planned action, then **Apply import**
   (backup + merge). Changing the field tickboxes and applying again re-previews
   automatically. The activity log at the bottom summarises every step.
 
@@ -317,9 +322,12 @@ Rules:
   selected with a value.
 - **Empty/unknown selection is rejected** (`No import fields selected` /
   `Unknown import field(s)`); `--fields all` (or omitting it) means every field.
-- In the GUI, the Import tab's six field checkboxes drive the same mechanism;
-  **Prices only** selects just `price`, **All fields** resets to default, and
-  applying after changing ticks re-previews automatically. The preview footer
+- In the GUI, the Import tab's eight field checkboxes drive the same mechanism;
+  **Vendors only** selects just `vendor`, **Costs only** just `cost`, **Prices
+  only** just `price`, **All fields** resets to default, and applying after
+  changing ticks re-previews automatically. Tick **Overwrite existing fields**
+  to amend differing vendor/cost/price values; turn off **Create new items** to
+  amend existing entries only. The preview footer
   shows `Fields: Price (SRP)` etc., and `plan["selected_fields"]` / the apply
   summary's `fields` field expose the selection in JSON output.
 
@@ -394,14 +402,14 @@ Tables: `copos_items`, `copos_categories`, `sales`, `sale_lines`,
 | `copos_bridge_cli.py` | Argparse CLI over the same translator |
 | `copos-mapping.example.json` | Template for the git-ignored `copos-mapping.json` |
 | `samples/` | Synthetic example CoPOS files in every supported layout |
-| `test_copos_bridge.py` | 29 offline tests: normalisation, codecs, store, export, mapping, import plan/apply/overwrite, field/heading-only selection, counts, TLOG, current-schema compatibility, CLI, GUI smoke |
+| `test_copos_bridge.py` | 35 offline tests: normalisation, codecs, store, export, mapping, import plan/apply/overwrite, field/heading-only selection, counts, TLOG, current-schema compatibility, CLI, GUI smoke |
 | `test_integration_copos_sim.py` | Round-trip integration against sibling `../copos-sim` (skipped if absent) |
 | `copos-bridge.db`, `copos-mapping.json`, `copos-out/` | Runtime files (git-ignored) |
 
 ## Tests
 
 ```bash
-python3 -m unittest test_copos_bridge -v          # 32 tests (GUI skipped without display)
+python3 -m unittest test_copos_bridge -v          # 35 tests (GUI skipped without display)
 xvfb-run -a python3 -m unittest test_copos_bridge -v   # includes GUI smoke
 python3 -m unittest test_integration_copos_sim -v      # 1 test; needs ../copos-sim sibling
 ```

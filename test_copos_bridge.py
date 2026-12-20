@@ -1516,7 +1516,11 @@ class GuiTests(unittest.TestCase):
             self.assertIn("Fields applied: Price (SRP)",
                           app.log_text.get("1.0", "end"))
 
-            # preset buttons: Prices only / All fields
+            # preset buttons: Vendors / Costs / Prices only / All fields
+            app._select_vendors_only()
+            self.assertEqual(app.selected_import_fields(), ["vendor"])
+            app._select_costs_only()
+            self.assertEqual(app.selected_import_fields(), ["cost"])
             app._select_prices_only()
             self.assertEqual(app.selected_import_fields(), ["price"])
             app._select_all_fields()
@@ -1685,3 +1689,102 @@ class TlogInterleaveAndCategoryTests(unittest.TestCase):
             self.assertEqual(entry["copos_category_display"], "Beverages")
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+
+
+class VendorCostFieldSelectionTests(unittest.TestCase):
+    MODERN_SCHEMA = """
+        CREATE TABLE products (
+            upc TEXT PRIMARY KEY, title TEXT DEFAULT '', brand TEXT DEFAULT '',
+            vendor TEXT DEFAULT '', description TEXT DEFAULT '', category TEXT DEFAULT '',
+            gpc_category TEXT DEFAULT '', size TEXT DEFAULT '', image_url TEXT DEFAULT '',
+            srp REAL, cost REAL, shelf_stock INTEGER DEFAULT 0, back_stock INTEGER DEFAULT 0,
+            quantity_on_hand INTEGER DEFAULT 0, allergens TEXT DEFAULT '', ingredients TEXT DEFAULT '',
+            nutriments TEXT DEFAULT '', lookup_status TEXT DEFAULT '', lookup_sources TEXT DEFAULT '',
+            last_scanned_at TEXT DEFAULT '', created_at TEXT DEFAULT '', updated_at TEXT DEFAULT '',
+            rev INTEGER DEFAULT 0, created_by TEXT DEFAULT '', updated_by TEXT DEFAULT '')
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="cb-vendor-cost-")
+        self.bdir = os.path.join(self.tmp, "databases")
+        os.makedirs(self.bdir)
+        db = os.path.join(self.bdir, "chips.db")
+        c = sqlite3.connect(db)
+        c.executescript(self.MODERN_SCHEMA)
+        c.execute(
+            "INSERT INTO products(upc,title,brand,vendor,category,size,srp,cost,quantity_on_hand) "
+            "VALUES(?,?,?,?,?,?,?,?,?)",
+            (A_CODE, "Coca-Cola 12 Pack", "", "UNFI", "Beverages", "12 oz", 7.99, 4.00, 24))
+        c.commit(); c.close()
+        self.mapping_path = os.path.join(self.tmp, "mapping.json")
+        self.mapping = tr.MappingConfig(self.mapping_path)
+        self.catalog = tr.load_local_catalog(self.bdir)
+        self.items_path = os.path.join(self.tmp, "ITEMS001.TXT")
+        fmt.write_table_file(self.items_path, fmt.ITEM_COLUMNS, [
+            copos_row(code="0" + A_CODE, description="Coca-Cola 12 Pack",
+                      brand_code="KOCO", unit_srp="$8.49", unit_cost="$5.25",
+                      vendor_code="ACME", pack_size="12 oz", qty_on_hand="9"),
+            copos_row(code=".1002", description="Local Honey", vendor_code="ACME",
+                      unit_cost="5.25", unit_srp="8.99", pack_size="1 lb",
+                      qty_on_hand="4", category_code=""),
+        ])
+        self.rows = tr.parse_copos_items_file(self.items_path)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_vendor_and_cost_heading_resolution(self):
+        self.assertEqual(tr.resolve_field_selection("Vendor Code"), ["vendor"])
+        self.assertEqual(tr.resolve_field_selection(["Vendor"]), ["vendor"])
+        self.assertEqual(tr.resolve_field_selection("Unit Cost"), ["cost"])
+        self.assertEqual(tr.resolve_field_selection("cost,vendor"), ["cost", "vendor"])
+        help_text = "\n".join(tr.import_field_help_lines())
+        self.assertIn("Vendor Code", help_text)
+        self.assertIn("Unit Cost", help_text)
+        self.assertEqual(tr.field_selection_label(["vendor"]), "Vendor (Vendor Code)")
+        self.assertEqual(tr.field_selection_label(["cost"]), "Cost (Unit Cost)")
+
+    def test_vendor_only_amends_vendor_without_touching_cost_or_price(self):
+        plan = tr.build_import_plan(self.rows, self.catalog, self.mapping,
+                                    fields=["Vendor Code"])
+        self.assertEqual(plan["selected_fields"], ["vendor"])
+        matched = next(e for e in plan["entries"] if e["status"] == "matched")
+        self.assertEqual(matched["fill"], {})
+        self.assertEqual(matched["conflicts"],
+                         [{"field": "vendor", "ours": "UNFI", "copos": "ACME"}])
+        new = next(e for e in plan["entries"] if e["status"] == "new")
+        self.assertEqual(new["fill"].get("vendor"), "ACME")
+        self.assertNotIn("cost", new["fill"])
+        self.assertNotIn("title", new["fill"])
+        res = tr.apply_import_plan(plan, self.bdir, target_label="copos-vendor",
+                                   apply_new=False, overwrite=True)
+        self.assertEqual(res["updated"], 1)
+        c = sqlite3.connect(os.path.join(self.bdir, "chips.db"))
+        c.row_factory = sqlite3.Row
+        row = c.execute("SELECT vendor, cost, srp FROM products WHERE upc=?", (A_CODE,)).fetchone()
+        c.close()
+        self.assertEqual(row["vendor"], "ACME")
+        self.assertEqual(row["cost"], 4.00)
+        self.assertEqual(row["srp"], 7.99)
+
+    def test_cost_only_amends_cost_without_touching_vendor_or_price(self):
+        plan = tr.build_import_plan(self.rows, self.catalog, self.mapping,
+                                    fields=["Unit Cost"])
+        self.assertEqual(plan["selected_fields"], ["cost"])
+        matched = next(e for e in plan["entries"] if e["status"] == "matched")
+        self.assertEqual(matched["fill"], {})
+        self.assertEqual(matched["conflicts"],
+                         [{"field": "cost", "ours": 4.0, "copos": 5.25}])
+        new = next(e for e in plan["entries"] if e["status"] == "new")
+        self.assertEqual(new["fill"].get("cost"), 5.25)
+        self.assertNotIn("vendor", new["fill"])
+        res = tr.apply_import_plan(plan, self.bdir, target_label="copos-cost",
+                                   apply_new=False, overwrite=True)
+        self.assertEqual(res["updated"], 1)
+        c = sqlite3.connect(os.path.join(self.bdir, "chips.db"))
+        c.row_factory = sqlite3.Row
+        row = c.execute("SELECT vendor, cost, srp FROM products WHERE upc=?", (A_CODE,)).fetchone()
+        c.close()
+        self.assertEqual(row["vendor"], "UNFI")
+        self.assertEqual(row["cost"], 5.25)
+        self.assertEqual(row["srp"], 7.99)

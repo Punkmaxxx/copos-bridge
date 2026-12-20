@@ -241,6 +241,8 @@ def load_local_catalog(barcode_dir: str) -> dict:
                 count = 0
                 for r in cur.fetchall():
                     d = dict(r)
+                    d["has_vendor"] = "vendor" in cols
+                    d["has_cost"] = "cost" in cols
                     vendor = nz.clean_text(d.get("vendor") or d.get("manufacturer") or "")
                     if "title" in d:
                         d["title"] = nz.clean_text(d.get("title", ""))
@@ -615,6 +617,13 @@ FIELD_SPECS = {
         "aliases": ["brand", "brand code", "brand name"],
         "columns": ["brand"],
     },
+    "vendor": {
+        "label": "Vendor (Vendor Code)",
+        "gui_label": "Vendor",
+        "headings": ["Vendor Code", "Vendor", "Vendor Name"],
+        "aliases": ["vendor", "vendor code", "vendor name", "supplier"],
+        "columns": ["vendor"],
+    },
     "category": {
         "label": "Category (Item Category Code)",
         "gui_label": "Category",
@@ -637,6 +646,13 @@ FIELD_SPECS = {
         "aliases": ["price", "prices", "srp", "unit srp", "msrp", "retail", "retail price",
                     "unit price"],
         "columns": ["lowest_price", "highest_price"],
+    },
+    "cost": {
+        "label": "Cost (Unit Cost)",
+        "gui_label": "Cost",
+        "headings": ["Unit Cost", "Cost"],
+        "aliases": ["cost", "costs", "unit cost", "item cost"],
+        "columns": ["cost"],
     },
     "qty_on_hand": {
         "label": "Quantity on hand (QOH)",
@@ -853,23 +869,33 @@ def _plan_matched(it: dict, local: dict, other_matches: list[dict],
     copos_brand = nz.clean_text(it.get("brand_code", ""))
     copos_price = _comparable_price(it.get("unit_srp"))
     local_price = _comparable_price(local.get("price"))
+    copos_vendor = nz.clean_text(it.get("vendor_code", "") or it.get("vendor", ""))
+    local_vendor = nz.clean_text(local.get("vendor") or local.get("manufacturer") or "")
+    copos_cost = nz.parse_number(it.get("unit_cost"))
+    local_cost = nz.parse_number(local.get("cost"))
     local_title = nz.clean_text(local.get("title", ""))
     copos_title = nz.clean_text(it.get("description", ""))
     copos_size = nz.clean_size(it.get("pack_size", ""))
     local_brand = nz.clean_text(local.get("brand", ""))
     local_category = nz.clean_text(local.get("category", ""))
     local_size = nz.clean_size(local.get("size", ""))
+    has_vendor = local.get("has_vendor", True)
+    has_cost = local.get("has_cost", True)
 
     # candidate fields: our logical field -> (local_value, copos_value)
     candidates = {}
     if "title" in selected:
         candidates["title"] = (local_title, copos_title)
+    if "vendor" in selected and has_vendor:
+        candidates["vendor"] = (local_vendor, copos_vendor)
     if "category" in selected:
         candidates["category"] = (local_category, cat_local)
     if "size" in selected:
         candidates["size"] = (local_size, copos_size)
     if "price" in selected:
         candidates["price"] = (local_price, copos_price)
+    if "cost" in selected and has_cost:
+        candidates["cost"] = (local_cost, copos_cost)
     fill: dict = {}
     conflicts: list[dict] = []
     if "brand" in selected and not local_brand and copos_brand:
@@ -877,7 +903,7 @@ def _plan_matched(it: dict, local: dict, other_matches: list[dict],
     for fieldname, (ours, theirs) in candidates.items():
         theirs_norm = nz.clean_text(theirs) if isinstance(theirs, str) else theirs
         ours_norm = ours
-        if fieldname == "price":
+        if fieldname in ("price", "cost"):
             ours_norm = _comparable_price(ours)
             theirs_norm = _comparable_price(theirs)
         if theirs_norm in (None, "", 0, 0.0):
@@ -895,8 +921,9 @@ def _plan_matched(it: dict, local: dict, other_matches: list[dict],
         "local": {
             "upc": local["upc"], "db": local["source_db"], "slug": local["source_slug"],
             "file": local["source_file"], "title": local_title,
-            "brand": local_brand, "category": local_category,
-            "size": local_size, "price": local_price, "qty": local.get("qty", 0),
+            "brand": local_brand, "vendor": local_vendor,
+            "category": local_category, "size": local_size,
+            "price": local_price, "cost": local_cost, "qty": local.get("qty", 0),
         },
         "other_local_matches": [
             {"upc": m["upc"], "db": m["source_db"], "title": m.get("title", "")}
@@ -924,6 +951,8 @@ def _plan_new(it: dict, rev_cats: dict[str, str], mapping: MappingConfig,
         product["title"] = title
     if "brand" in selected:
         product["brand"] = nz.clean_text(it.get("brand_code", ""))
+    if "vendor" in selected:
+        product["vendor"] = nz.clean_text(it.get("vendor_code", "") or it.get("vendor", ""))
     if "category" in selected:
         product["category"] = cat_local
     if "size" in selected:
@@ -931,6 +960,8 @@ def _plan_new(it: dict, rev_cats: dict[str, str], mapping: MappingConfig,
     if "price" in selected:
         product["lowest_price"] = price
         product["highest_price"] = price
+    if "cost" in selected:
+        product["cost"] = nz.parse_number(it.get("unit_cost"))
     if "qty_on_hand" in selected:
         product["quantity_on_hand"] = int(qty) if qty and qty > 0 else 0
     product["lookup_status"] = "found" if ("title" in selected and title) else "not_found"
@@ -996,8 +1027,8 @@ def apply_import_plan(plan: dict, barcode_dir: str,
     """Apply a previewed plan.  Local DBs are backed up before any write.
 
     * matched rows: only empty local fields are filled by default; with
-      ``overwrite`` differing title/brand/category/size/prices are replaced
-      with CoPOS values.
+      ``overwrite`` differing title/brand/vendor/category/size/price/cost
+      fields are replaced with CoPOS values.
     * quantities are never changed unless ``overwrite_qty`` is set (and even
       then only when CoPOS supplied a QOH value and ``qty_on_hand`` is in the
       plan's selected fields — ``plan['selected_fields']`` is ``None`` when
@@ -1081,6 +1112,8 @@ def apply_import_plan(plan: dict, barcode_dir: str,
                     fields["srp"] = price_val
                 if "manufacturer" in fields and "manufacturer" not in cols and "vendor" in cols:
                     fields["vendor"] = fields.pop("manufacturer")
+                if "vendor" in fields and "vendor" not in cols and "manufacturer" in cols:
+                    fields["manufacturer"] = fields.pop("vendor")
                 if "quantity_on_hand" in fields and ("shelf_stock" in cols or "back_stock" in cols):
                     target_qty = max(0, int(fields["quantity_on_hand"] or 0))
                     old_back = 0
@@ -1149,29 +1182,21 @@ def apply_import_plan(plan: dict, barcode_dir: str,
                     p["srp"] = price_val
                 if "vendor" in cols and "manufacturer" not in cols and "manufacturer" in p:
                     p["vendor"] = p.pop("manufacturer")
+                if "manufacturer" in cols and "vendor" not in cols and "vendor" in p:
+                    p["manufacturer"] = p.pop("vendor")
                 existing = c.execute("SELECT * FROM products WHERE upc=?", (upc,)).fetchone()
                 if existing:
                     # never clobber an existing target row silently: fill-empty
                     # only, and only for fields present in this plan selection.
                     sets, vals, changed = [], [], []
-                    for k in ("title", "brand", "category", "size"):
-                        if k in p and k in cols and p.get(k) and not existing[k]:
-                            sets.append(f"{k}=?"); vals.append(p[k]); changed.append(k)
-                    for k in (("srp",) if ("srp" in cols and "lowest_price" not in cols)
-                              else ("lowest_price", "highest_price")):
-                        if k == "srp":
-                            price_val = p.get("srp")
-                            if price_val is None:
-                                price_val = p.get("lowest_price")
-                            if price_val is None:
-                                price_val = p.get("highest_price")
-                            if price_val is not None and existing["srp"] in (None, 0, ""):
-                                sets.append("srp=?"); vals.append(price_val); changed.append("srp")
-                        elif k in p and k in cols and p.get(k) is not None and existing[k] in (None, 0, ""):
-                            sets.append(f"{k}=?"); vals.append(p[k]); changed.append(k)
-                    if "manufacturer" in p and "vendor" in cols and "manufacturer" not in cols:
-                        if p.get("manufacturer") and not existing["vendor"]:
-                            sets.append("vendor=?"); vals.append(p["manufacturer"]); changed.append("vendor")
+                    for k, v in p.items():
+                        if k in ("upc", "lookup_status", "lookup_sources") or k not in cols:
+                            continue
+                        if v in (None, "", 0, 0.0):
+                            continue
+                        oldv = existing[k] if k in existing.keys() else None
+                        if oldv in (None, "", 0, 0.0):
+                            sets.append(f"{k}=?"); vals.append(v); changed.append(k)
                     if changed:
                         if "updated_at" in cols:
                             sets.append("updated_at=?"); vals.append(ts)
