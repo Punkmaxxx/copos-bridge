@@ -20,6 +20,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
+import backups as bk
 import copos_formats as fmt
 import normalize as nz
 import translator as tr
@@ -1976,8 +1977,9 @@ class DatabaseScopeAndSequentialFieldTests(unittest.TestCase):
             self.assertGreaterEqual(res["updated"], 1)
             self.assertTrue(os.path.isdir(res["backup_dir"]))
             # only copied files touched are dairy.db
-            backed = os.listdir(res["backup_dir"])
+            backed = sorted(f for f in os.listdir(res["backup_dir"]) if f != "manifest.json")
             self.assertEqual(backed, ["dairy.db"])
+            self.assertTrue(os.path.isfile(os.path.join(res["backup_dir"], "manifest.json")))
 
             # Sequential price -> vendor/cost imports must preserve every field.
             db = os.path.join(tmp, "copos-sim.db")
@@ -2118,3 +2120,174 @@ class GuiScopeCountsAndXlsxTests(unittest.TestCase):
         self.assertEqual(row["unit_cost"], 5.25)
         self.assertEqual(row["vendor_code"], "ACME")
         self.assertEqual(row["qty_on_hand"], 24.0)
+
+
+# ---------------------------------------------------------------------------
+# Reversible import backups + synthetic fixture contract
+# ---------------------------------------------------------------------------
+class TestBackupLedger(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.bdir = os.path.join(self.tmp, "databases")
+        os.makedirs(self.bdir, exist_ok=True)
+        self.db = os.path.join(self.bdir, "chips.db")
+        c = sqlite3.connect(self.db)
+        c.execute("CREATE TABLE products (upc TEXT PRIMARY KEY, title TEXT, srp REAL)")
+        c.execute("INSERT INTO products VALUES ('012000161001', 'Old', 1.99)")
+        c.commit(); c.close()
+        self.ledger = bk.BackupLedger(self.bdir)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_snapshot_manifest_ledger_and_restore(self):
+        new_db = os.path.join(self.bdir, "new-aisle.db")
+        rec = self.ledger.create(
+            "import-items", self.db, [self.db, new_db],
+            source_files=["ITEMS001.TXT"], metadata={"fields": ["title"]},
+            summary={"added": 1})
+        self.assertTrue(os.path.isdir(rec["backup_dir"]))
+        self.assertTrue(os.path.isfile(rec["manifest_path"]))
+        self.assertEqual(rec["id"], json.loads(_read(rec["manifest_path"]))["id"])
+        self.assertEqual([f["existed"] for f in rec["files"]], [True, False])
+        self.assertTrue(os.path.isfile(os.path.join(rec["backup_dir"], "chips.db")))
+        # simulate the import writes
+        c = sqlite3.connect(self.db)
+        c.execute("UPDATE products SET title = 'New', srp = 5.55")
+        c.commit(); c.close()
+        c = sqlite3.connect(new_db)
+        c.execute("CREATE TABLE products (upc TEXT)"); c.commit(); c.close()
+        self.ledger.finalize(rec["id"], summary={"added": 1, "updated": 1})
+        man = json.loads(_read(rec["manifest_path"]))
+        self.assertEqual(man["status"], "applied")
+        self.assertEqual(man["summary"]["updated"], 1)
+        res = self.ledger.restore(rec["id"])
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["restored"], [self.db])
+        self.assertEqual(res["removed"], [new_db])
+        self.assertFalse(os.path.exists(new_db))
+        c = sqlite3.connect(self.db)
+        row = c.execute("SELECT title, srp FROM products").fetchone()
+        c.close()
+        self.assertEqual(row, ("Old", 1.99))
+        # pre-restore safety row + restore event exist in the ledger
+        events = {r.get("event") for r in self.ledger.records(include_pruned=True)}
+        self.assertIn("pre-restore", events)
+        self.assertIn("restore", events)
+
+    def test_retention_keeps_20_and_manual_cleanup(self):
+        ids = []
+        for i in range(22):
+            rec = self.ledger.create(
+                "import-counts", self.db, [self.db],
+                metadata={"i": i}, summary={"updated": i})
+            ids.append(rec["id"])
+        active = [r for r in self.ledger.records() if r.get("event") == "import"]
+        self.assertEqual(len(active), bk.KEEP_DEFAULT)
+        all_recs = [r for r in self.ledger.records(include_pruned=True)
+                    if r.get("event") == "import"]
+        self.assertEqual(len(all_recs), 22)
+        pruned = [r for r in all_recs if r.get("pruned_at")]
+        self.assertEqual(len(pruned), 2)
+        for rec in pruned:
+            self.assertFalse(os.path.exists(rec["backup_dir"]))
+        with self.assertRaises(FileNotFoundError):
+            self.ledger.restore(ids[0])
+        keep = [r["id"] for r in active[:3]]
+        self.assertEqual(self.ledger.prune(keep=3), [r["id"] for r in active[3:]])
+        self.assertEqual(len(self.ledger.records()), 3)
+        res = self.ledger.delete(keep[0])
+        self.assertTrue(res["ok"])
+        self.assertEqual(len(self.ledger.records()), 2)
+
+    def test_cli_backups_list_and_restore(self):
+        import copos_bridge_cli as cli
+        rec = self.ledger.create("import-items", self.db, [self.db], summary={"added": 1})
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = cli.main(["--store", os.path.join(self.tmp, "s.db"), "backups", "list",
+                           "--barcode-dir", self.bdir])
+        self.assertEqual(rc, 0)
+        self.assertIn(rec["id"], out.getvalue())
+        c = sqlite3.connect(self.db); c.execute("DELETE FROM products"); c.commit(); c.close()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = cli.main(["--store", os.path.join(self.tmp, "s.db"), "backups", "restore",
+                           rec["id"], "--barcode-dir", self.bdir])
+        self.assertEqual(rc, 0)
+        c = sqlite3.connect(self.db)
+        self.assertEqual(c.execute("SELECT COUNT(*) FROM products").fetchone()[0], 1)
+        c.close()
+
+
+class TestFixturePacks(unittest.TestCase):
+    def test_manifest_hashes_and_kinds(self):
+        import hashlib
+        base = os.path.join(HERE, "fixtures")
+        for pack in ("pack-basic", "pack-edge"):
+            manifest = json.loads(_read(os.path.join(base, pack, "manifest.json")))
+            self.assertTrue(manifest.get("synthetic"))
+            for entry in manifest["files"]:
+                path = os.path.join(base, pack, entry["file"])
+                with open(path, "rb") as fh:
+                    data = fh.read()
+                self.assertEqual(len(data), entry["bytes"])
+                self.assertEqual(hashlib.sha256(data).hexdigest(), entry["sha256"])
+            for fname, kind in manifest["expected"].items():
+                path = os.path.join(base, pack, fname)
+                self.assertEqual(fmt.detect_kind(path), kind, (pack, fname))
+
+    def test_fixture_pack_parses_and_edge_cases(self):
+        base = os.path.join(HERE, "fixtures")
+        items = tr.parse_copos_items_file(os.path.join(base, "pack-basic", "ITEMS001.TXT"))
+        self.assertEqual(len(items), 3)
+        self.assertEqual({i["item_code"] for i in items}, {"012000161001", "400123456003", "036000291452"})
+        cats = fmt.parse_category_text(fmt._read_text(os.path.join(base, "pack-basic", "ITMCAT.TXT")))
+        self.assertEqual(len(cats), 2)
+        txns = fmt.parse_tlog_file(os.path.join(base, "pack-basic", "tx121926.txt"))
+        self.assertEqual(len(txns), 1)
+        edge = tr.parse_copos_items_file(os.path.join(base, "pack-edge", "ITEMS001.TXT"))
+        self.assertEqual(len(edge), 3)
+        by_code = {i["item_code"]: i for i in edge}
+        self.assertIn(".1001", by_code)
+        self.assertIn("036000291452-2", by_code)
+        self.assertIn("012000161002", by_code)
+        self.assertEqual(json.loads(by_code["012000161002"]["raw_json"])["taxable"], "Y3")
+        self.assertEqual(json.loads(by_code["036000291452-2"]["raw_json"])["taxable"], "Y2")
+        self.assertEqual(by_code["036000291452-2"]["description"], "'NDUJA SPICY CALABRIAN")
+        counts = fmt.parse_counts_text(fmt._read_text(os.path.join(base, "pack-edge", "IN202701.TXT")))
+        self.assertEqual(len(counts), 3)
+
+
+@unittest.skipUnless(os.environ.get("DISPLAY"), "GUI test needs a display (use xvfb-run)")
+class TestBackupsGui(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.bdir = os.path.join(self.tmp, "databases")
+        os.makedirs(self.bdir, exist_ok=True)
+        self.db = os.path.join(self.bdir, "chips.db")
+        make_products_db(self.db, [{"upc": "012000161001", "title": "Chips", "srp": 3.0}])
+        self.ledger = bk.BackupLedger(self.bdir)
+        self.rec = self.ledger.create("import-items", self.db, [self.db], summary={"updated": 1})
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_backups_dialog_lists_and_restores(self):
+        from bridge_app import BridgeApp
+        app = BridgeApp(barcode_dir=self.bdir, store_path=os.path.join(self.tmp, "s.db"))
+        try:
+            app.update()
+            dlg = app.show_backups_dialog()
+            app.update()
+            self.assertEqual(len(dlg.tree.get_children()), 1)
+            self.assertIn(self.rec["id"], str(dlg.tree.item(dlg.tree.get_children()[0], "values")))
+            c = sqlite3.connect(self.db); c.execute("UPDATE products SET title='Changed'"); c.commit(); c.close()
+            res = dlg.restore_id(self.rec["id"], confirm=False)
+            self.assertTrue(res and res["restored"])
+            c = sqlite3.connect(self.db)
+            self.assertEqual(c.execute("SELECT title FROM products").fetchone()[0], "Chips")
+            c.close()
+            dlg.destroy()
+        finally:
+            app.destroy()

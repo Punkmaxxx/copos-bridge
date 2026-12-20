@@ -26,11 +26,27 @@ Everything is stdlib-only Python 3.10+; runtime data is git-ignored.
 
 - Working tree on `main`, docs current with a concise **Features** list in
   `README.md` and architecture/decisions here.
-- Tests (2026-12-20 after parity/scope pass): `test_copos_bridge.py` **42 tests
-  pass** (4 GUI/display skips headless; run under `xvfb-run` for full GUI
-  smoke), `test_integration_copos_sim.py` **1 test pass**, companion
-  `copos-sim` **42 tests pass** (all under `xvfb-run`), spoilage-tracker web
-  `npm test` **60/60**.
+- **Clean adapter contract + reversible backups (2026-12-20):** added
+  `docs/ADAPTER_CONTRACT.md` (templates/file layouts, canonical keys, local
+  current+legacy ↔ CoPOS field maps, import merge rules, backup/ledger/restore
+  contract, fixture-pack descriptions), header-only `docs/templates/*.TXT` +
+  `TLOG-FIELD-LAYOUT.txt`, deterministic synthetic `fixtures/pack-basic/`
+  (all supported layouts) and `fixtures/pack-edge/` (PLU, pack suffix,
+  invalid check digit, blank QOH/cost, leading apostrophe, dirty taxable
+  flags) with `manifest.json` size/sha256/expected kinds, and `backups.py`
+  (`BackupLedger`: SQLite online-backup snapshots before writes +
+  `manifest.json` + `backups/copos-bridge-ledger.jsonl`, sha256 verification,
+  existence flags for import-created files, restore with pre-restore safety
+  snapshot + removal of created files, retention newest 20 per target +
+  manual delete/prune). `translator.apply_import_plan` / `apply_counts`
+  create and finalize ledger entries; CLI `backups list|restore|delete|prune`
+  and GUI header **Backups…** dialog (`BackupsDialog`) list/restore/delete/
+  prune. Docs in `copos-sim`/`spoilage-tracker` link the contract. Tests:
+  **copos-bridge 48/48** (42 prior + 6 backup/fixture/GUI tests), integration
+  1, **copos-sim 42/42**, web **69/69** (data quality also landed in sibling).
+  Note: local SQLite bridge/copos-sim file targets are covered by the
+  pre-write backup contract; web `/co-pos/` imports write D1 and remain
+  audit-logged (not SQLite snapshots).
 - Current barcode-inventory schema supported end to end: reads `vendor`, `srp`,
   `cost`, `shelf_stock`, `back_stock` with legacy fallback; export uses local
   `cost` for `unit_cost` when present (else margin); import maps logical
@@ -79,7 +95,7 @@ Everything is stdlib-only Python 3.10+; runtime data is git-ignored.
   admin. Web tests `npm test` 60/60 include shared codec coverage
   (`tests/copos.test.mjs`; web now also parses sale/movement/TLOG summaries and
   stages ITMCAT categories as an import reference, while the shared database
-  scope picker restricts item/count matching). Desktop suite is 42 tests
+  scope picker restricts item/count matching). Desktop suite is 48 tests
   (4 GUI skips headless, all run under `xvfb-run`) + integration 1. See
   `spoilage-tracker/web/README.md` → "CoPOS area".
 - Latest local real-catalog dry run: 1,200 products → 1,197 CoPOS items / 38
@@ -124,9 +140,11 @@ templates (no CoPOS source/binaries are included here):
 | `copos_xlsx.py` | Stdlib CoPOS 4.1 `.xlsx/.xlsm` item export reader used by desktop bridge `parse_copos_items_xlsx_file` (header aliases, serial dates, apostrophe cleanup, dirty Y-tax tolerances, streaming `iterparse`) |
 | `translator.py` | `load_local_catalog`, `MappingConfig`, `dedupe_catalog`, `build_export_rows`, `export_files`, `parse_copos_items_file`, `build_import_plan`, `apply_import_plan`, per-kind importers, `compare_counts`, `apply_counts`, `IMPORT_HANDLERS`, `import_any_file`, default path helpers |
 | `bridge_app.py` | Tkinter GUI (two tabs + activity log), thin over translator |
-| `copos_bridge_cli.py` | Argparse CLI |
+| `copos_bridge_cli.py` | Argparse CLI (incl. `backups list|restore|delete|prune`) |
+| `backups.py` | Reversible pre-write snapshot manifest + JSONL ledger + restore/prune/delete |
+| `docs/` / `fixtures/` | Clean adapter contract, header templates, synthetic pack-basic/pack-edge fixture packs |
 | `samples/` | Synthetic files generated using the codecs (not copied from CoPOS templates) |
-| `test_copos_bridge.py` | 42 offline tests incl. GUI smoke, scope/XLSX/counts GUI and current-schema compatibility |
+| `test_copos_bridge.py` | 48 offline tests incl. GUI smoke, scope/XLSX/counts GUI, current-schema compatibility, backup ledger/restore/retention, synthetic fixture packs and Backups dialog |
 | `test_integration_copos_sim.py` | Cross-repo round trip with `../copos-sim` |
 
 ### Design decisions worth remembering
@@ -219,7 +237,7 @@ templates (no CoPOS source/binaries are included here):
 
 ## Verification status
 
-- `python3 -m unittest test_copos_bridge -v` — **42 tests, pass**
+- `python3 -m unittest test_copos_bridge -v` — **48 tests, pass**
   (`xvfb-run` for GUI smoke; headless skips just that test). Field-selection
   tests cover heading resolution, price-only plan/apply/overwrite (including
   qty untouched even with `--overwrite-qty` unless Qty is selected), qty-only

@@ -21,6 +21,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import backups as bk
 import copos_formats as fmt
 import translator as tr
 from store import BridgeStore
@@ -295,6 +296,60 @@ def cmd_counts(args) -> int:
     return 0
 
 
+def cmd_backups(args) -> int:
+    bdir = _barcode_dir(args)
+    ledger = bk.BackupLedger(bdir)
+    action = getattr(args, "backup_action", None) or "list"
+    try:
+        if action == "list":
+            records = ledger.records(include_pruned=bool(getattr(args, "all", False)))
+            if getattr(args, "json", False):
+                _print_json(records)
+                return 0
+            print(f"Backups root: {ledger.root}")
+            if not records:
+                print("No CoPOS import backups recorded yet.")
+                return 0
+            for rec in records:
+                print(ledger.format_row(rec))
+                for f in rec.get("files") or []:
+                    state = "existed" if f.get("existed") else "created by import"
+                    print(f"    {f.get('name')}  [{state}]  {f.get('original')}")
+            return 0
+        if action == "restore":
+            if not getattr(args, "backup_id", None):
+                print("ERROR: backups restore requires a backup id (see `backups list`).")
+                return 2
+            res = ledger.restore(args.backup_id)
+            print(f"Restored backup {res['restore_of']}")
+            for p in res.get("restored", []):
+                print(f"  restored {p}")
+            for p in res.get("removed", []):
+                print(f"  removed  {p} (created by import)")
+            print(f"Safety snapshot saved: {res.get('safety_backup_id')} ({res.get('safety_backup_dir')})")
+            if getattr(args, "json", False):
+                _print_json(res)
+            return 0
+        if action == "delete":
+            if not getattr(args, "backup_id", None):
+                print("ERROR: backups delete requires a backup id.")
+                return 2
+            res = ledger.delete(args.backup_id)
+            print(f"Deleted backup {res['id']} ({res.get('deleted_backup_dir', '')})")
+            return 0
+        if action == "prune":
+            pruned = ledger.prune(keep=getattr(args, "keep", bk.KEEP_DEFAULT) or bk.KEEP_DEFAULT)
+            print(f"Pruned {len(pruned)} old backup(s); kept {args.keep} newest per target")
+            for bid in pruned:
+                print(f"  pruned {bid}")
+            return 0
+        print(f"ERROR: unknown backups action {action!r}")
+        return 2
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"ERROR: {exc}")
+        return 2
+
+
 def cmd_report(args) -> int:
     store = _store(args)
     try:
@@ -426,6 +481,16 @@ def main(argv=None) -> int:
     sp = sub.add_parser("report", help="sales/TLOG summary from the staging store")
     common(sp)
     sp.set_defaults(func=cmd_report)
+
+    sp = sub.add_parser("backups", help="list/restore/delete/prune reversible CoPOS import backups")
+    common(sp)
+    sp.add_argument("backup_action", nargs="?", default="list",
+                    choices=["list", "restore", "delete", "prune"])
+    sp.add_argument("backup_id", nargs="?")
+    sp.add_argument("--keep", type=int, default=bk.KEEP_DEFAULT,
+                    help="newest snapshots to keep per target when pruning (default 20)")
+    sp.add_argument("--all", action="store_true", help="include pruned/deleted ledger rows")
+    sp.set_defaults(func=cmd_backups)
 
     sp = sub.add_parser("mapping", help="show/extend category mappings for all local categories")
     common(sp)

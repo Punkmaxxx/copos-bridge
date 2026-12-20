@@ -28,6 +28,8 @@ sibling apps. Desktop GUI (`bridge_app.py`) and terminal CLI
 > It contains no CoPOS code/binaries and is not affiliated with CoPOS. See
 > `HANDOFF.md` for the format references used.
 
+**Contract & fixtures:** [`docs/ADAPTER_CONTRACT.md`](docs/ADAPTER_CONTRACT.md) · [`docs/templates/`](docs/templates/) · [`fixtures/`](fixtures/README.md) · `backups.py` (ledger/restore/prune; CLI + GUI Restore).
+
 ## Web version
 
 A cloud sibling lives in `spoilage-tracker/web` at
@@ -65,7 +67,9 @@ A cloud sibling lives in `spoilage-tracker/web` at
 
 - **Export → CoPOS files** — `ITMCAT.TXT`, 74-column `ITEMS###.TXT`, `IPTMP###.TXT` and manifest with warnings/duplicates.
 - **Import ← CoPOS files** — item exports, categories, pricing, sale files, movement reports, inventory counts and TLOG, normalised and matched to local products.
-- **Safe preview/apply workflow** — matched/new/conflict plan, fill-empty defaults, explicit overwrite flags, automatic SQLite backups and audit trail.
+- **Safe preview/apply workflow** — matched/new/conflict plan, fill-empty defaults, explicit overwrite flags, pre-write SQLite snapshots + `manifest.json` + import ledger, and audit trail.
+- **Clean adapter contract + synthetic fixtures** — `docs/ADAPTER_CONTRACT.md` documents every field mapping/template/merge rule; `docs/templates/` holds header-only file templates; `fixtures/pack-basic` and `fixtures/pack-edge` provide deterministic synthetic fixture packs with manifests/hashes/expected classifications.
+- **Reversible imports (backup ledger + Restore)** — every local apply snapshots touched SQLite DBs/files before writing (existence flags + sha256), appends to `backups/copos-bridge-ledger.jsonl`, keeps the newest 20 snapshots per target, and exposes `backups list|restore|delete|prune` CLI plus the GUI **Backups…** dialog (Restore takes a pre-restore safety snapshot and removes files created by the import).
 - **Database scope selectors (Export + Import)** — check which databases to export or match/update; CLI `--db-scope DB[,DB]` accepts labels/slugs; single-database updates never touch unselected databases.
 - **CoPOS 4.1 XLSX import** — desktop bridge parses `.xlsx`/`.xlsm` exports (`copos_xlsx.py`), applying only the selected fields; `.xls` is refused with a convert-to-xlsx hint.
 - **Counts compare/apply GUI** — desktop Import tab has Compare counts / Apply counts with the same duplicate-best-stock rule as the web bridge, range-limited to the selected databases and backed up.
@@ -109,7 +113,7 @@ A cloud sibling lives in `spoilage-tracker/web` at
 - **Import preview & safe apply** — every import is previewed as
   `matched / new / conflict` rows (title, brand, category, size, price);
   applying requires a backup (taken automatically into
-  `databases/backups/copos-bridge-<timestamp>/`). Default merge only **fills
+  `<base>/backups/copos-bridge-<timestamp>-.../` with `manifest.json`, recorded in `backups/copos-bridge-ledger.jsonl`; list/restore with CLI `backups` or GUI **Backups…**; newest 20 snapshots kept per target). Default merge only **fills
   empty local fields** and never touches quantities; explicit options
   (`--overwrite`, `--overwrite-qty`) replace differing fields / apply CoPOS
   QOH. New CoPOS items are created in a target labeled database (default
@@ -193,6 +197,9 @@ python3 copos_bridge_cli.py fields                  # list supported fields + Co
 python3 copos_bridge_cli.py import-tlog tx121926.txt
 python3 copos_bridge_cli.py import-counts IN202612.TXT
 python3 copos_bridge_cli.py counts --apply
+python3 copos_bridge_cli.py backups               # list import snapshots/ledger
+python3 copos_bridge_cli.py backups restore <id>  # reversible restore (safety snapshot first)
+python3 copos_bridge_cli.py backups prune         # keep newest 20 per target
 ```
 
 ### Desktop GUI
@@ -203,7 +210,7 @@ python3 copos_bridge_cli.py counts --apply
   category mapping and converted item preview, double-click a mapping row to
   edit code/description/department/random-weight/margin, then **Generate
   CoPOS files…** writes `ITMCAT.TXT`, `ITEMS###.TXT`, `IPTMP###.TXT` and a
-  `manifest.json` with warnings/notes and duplicate GTINs. When the database is a CoPOS simulator `.db`, imports update its `items` rows directly (title→description, brand→brand_code, vendor→vendor_code, category→category_code, size→pack_size, price→unit_srp, cost→unit_cost, qty→qty_on_hand), new items insert into `items`, counts update `qty_on_hand`, and backups are written next to the database under `copos-sim/backups/copos-bridge-<timestamp>/`. A different database chosen at the top is used for the current preview/import only and is not persisted; restart or **Sim DB** returns to the built simulator database.
+  `manifest.json` with warnings/notes and duplicate GTINs. When the database is a CoPOS simulator `.db`, imports update its `items` rows directly (title→description, brand→brand_code, vendor→vendor_code, category→category_code, size→pack_size, price→unit_srp, cost→unit_cost, qty→qty_on_hand), new items insert into `items`, counts update `qty_on_hand`, and backups are written next to the database under `copos-sim/backups/copos-bridge-<timestamp>-.../` with manifest/ledger entries. A different database chosen at the top is used for the current preview/import only and is not persisted; restart or **Sim DB** returns to the built simulator database.
 - **Import ← CoPOS**: add one or more files (auto-detected by name/content),
   choose a target database label for new items, tick which fields to import
   (`Title / Brand / Vendor / Category / Size / Price / Cost / Qty`, with
@@ -416,18 +423,21 @@ Tables: `copos_items`, `copos_categories`, `sales`, `sale_lines`,
 | `normalize.py` | GTIN/PLU/pack canonicalisation, check digits, money/date/Y-N coercion, text/category/brand helpers |
 | `store.py` | Staging SQLite store (`BridgeStore`): items, categories, sales/lines, movement, counts, sale sheet, links, audit |
 | `translator.py` | Core logic: local catalog loader, mapping config, export row/ file builder, import parsing, merge plan, apply with backups, counts compare/apply, TLOG/movement/pricing/sale-file imports |
+| `backups.py` | Pre-write SQLite snapshots + `manifest.json` + JSONL import ledger, restore with safety snapshot, 20/target retention, prune/delete |
+| `docs/` | `ADAPTER_CONTRACT.md`, header-only `templates/` (all supported CoPOS layouts + TLOG field layout) |
+| `fixtures/` | Synthetic fixture packs `pack-basic` and `pack-edge` with `manifest.json` hashes/expected kinds |
 | `bridge_app.py` | Tkinter GUI: Export → CoPOS preview/mapping editor/generate; Import ← CoPOS file picker/preview/apply; activity log |
 | `copos_bridge_cli.py` | Argparse CLI over the same translator |
 | `copos-mapping.example.json` | Template for the git-ignored `copos-mapping.json` |
 | `samples/` | Synthetic example CoPOS files in every supported layout |
-| `test_copos_bridge.py` | 42 offline tests: normalisation, codecs, store, export, mapping, import plan/apply/overwrite, field/heading-only selection, counts, TLOG, current-schema compatibility, CLI, GUI smoke |
+| `test_copos_bridge.py` | 48 offline tests: normalisation, codecs, store, export, mapping, import plan/apply/overwrite, field/heading-only selection, counts, TLOG, current-schema compatibility, backup ledger/restore/retention, synthetic fixture packs, CLI, GUI smoke + Backups dialog |
 | `test_integration_copos_sim.py` | Round-trip integration against sibling `../copos-sim` (skipped if absent) |
 | `copos-bridge.db`, `copos-mapping.json`, `copos-out/` | Runtime files (git-ignored) |
 
 ## Tests
 
 ```bash
-python3 -m unittest test_copos_bridge -v          # 42 tests (GUI skipped without display)
+python3 -m unittest test_copos_bridge -v          # 48 tests (GUI skipped without display)
 xvfb-run -a python3 -m unittest test_copos_bridge -v   # includes GUI smoke
 python3 -m unittest test_integration_copos_sim -v      # 1 test; needs ../copos-sim sibling
 ```

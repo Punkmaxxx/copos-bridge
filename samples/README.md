@@ -41,3 +41,6 @@ python3 ../copos-sim/copos_sim_cli.py --db /tmp/sim.db import \
 Note: for real CoPOS, rename the files to CoPOS's expected names
 (`ITMCAT.TXT`, `ITEMS###.TXT`, `IPTMP###.TXT`, `SA######.TXT`,
 `INYYYYMM.TXT`, `txMMDDYY.txt`) before loading them.
+
+
+For deterministic contract/regression fixture packs (clean + dirty edge cases) see [`../fixtures/README.md`](../fixtures/README.md) and the field mappings/backup contract in [`../docs/ADAPTER_CONTRACT.md`](../docs/ADAPTER_CONTRACT.md). `samples/` stays the quick demonstration set.

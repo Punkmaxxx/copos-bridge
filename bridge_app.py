@@ -22,6 +22,7 @@ from tkinter import filedialog, font as tkfont, messagebox, ttk
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import backups as bk
 import copos_formats as fmt
 import translator as tr
 from store import BridgeStore
@@ -113,6 +114,8 @@ class BridgeApp(tk.Tk):
                  font=(self.ui_font, 11)).pack(side="left", padx=10, pady=(18, 4), anchor="s")
         self.header_status = tk.Label(header, text="", bg=PANEL, fg=MUTED, font=(self.ui_font, 10))
         self.header_status.pack(side="right", padx=14)
+        self.backups_btn = ttk.Button(header, text="Backups…", command=self.show_backups_dialog)
+        self.backups_btn.pack(side="right", padx=(0, 4))
 
         body = tk.Frame(self, bg=BG)
         body.pack(fill="both", expand=True, padx=14, pady=(10, 0))
@@ -137,6 +140,19 @@ class BridgeApp(tk.Tk):
         self.log_text.configure(yscrollcommand=log_scroll.set)
         log_scroll.pack(side="right", fill="y")
         self.log_text.pack(side="left", fill="both", expand=True)
+
+    def show_backups_dialog(self):
+        existing = getattr(self, "backups_dialog", None)
+        if existing is not None:
+            try:
+                if existing.winfo_exists():
+                    existing.destroy()
+            except tk.TclError:
+                pass
+        base = self.barcode_var.get().strip() if hasattr(self, "barcode_var") else self.barcode_dir
+        dialog = BackupsDialog(self, base or self.barcode_dir)
+        self.backups_dialog = dialog
+        return dialog
 
     def _build_export_tab(self):
         root = self.export_tab
@@ -1037,6 +1053,170 @@ class BridgeApp(tk.Tk):
                 "Import applied",
                 f"Added {res['added']}, updated {res['updated']}, skipped {res['skipped']}.\n"
                 f"Backup: {res['backup_dir']}")
+
+
+class BackupsDialog(tk.Toplevel):
+    """List recorded CoPOS import snapshots with Restore / Delete / Prune."""
+
+    def __init__(self, app, base_dir: str):
+        super().__init__(app)
+        self.app = app
+        self.base_dir = base_dir
+        self.title("CoPOS Import Backups")
+        self.geometry("960x460")
+        self.minsize(720, 340)
+        self.configure(bg=BG)
+        self.ledger = bk.BackupLedger(base_dir)
+        self.on_restored = None
+        header = tk.Frame(self, bg=PANEL, highlightthickness=1, highlightbackground=BORDER)
+        header.pack(fill="x")
+        tk.Label(header, text="Import backups & restore", bg=PANEL, fg=INK,
+                 font=(app.ui_font, 15, "bold")).pack(side="left", padx=12, pady=(8, 2))
+        self.status_label = tk.Label(header, text="", bg=PANEL, fg=MUTED,
+                                     font=(app.ui_font, 10))
+        self.status_label.pack(side="right", padx=12, pady=(12, 4))
+        tk.Label(self, text=f"Ledger: {self.ledger.ledger_path}", bg=BG, fg=MUTED,
+                 font=(app.ui_font, 9), anchor="w").pack(fill="x", padx=14, pady=(6, 2))
+        tree_wrap = tk.Frame(self, bg=PANEL, highlightthickness=1, highlightbackground=BORDER)
+        tree_wrap.pack(fill="both", expand=True, padx=14, pady=(2, 6))
+        cols = ("id", "created", "event", "kind", "target", "files", "summary")
+        self.tree = ttk.Treeview(tree_wrap, columns=cols, show="headings", selectmode="browse")
+        self._col = dict(zip(cols, cols))
+        for col, label, width in [
+            ("id", "Backup id", 210), ("created", "Created (UTC)", 150),
+            ("event", "Event", 80), ("kind", "Kind", 110),
+            ("target", "Target", 160), ("files", "Files", 180),
+            ("summary", "Summary", 220),
+        ]:
+            self.tree.heading(col, text=label)
+            self.tree.column(col, width=width, anchor="w")
+        yscroll = ttk.Scrollbar(tree_wrap, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=yscroll.set)
+        yscroll.pack(side="right", fill="y")
+        self.tree.pack(side="left", fill="both", expand=True)
+        actions = tk.Frame(self, bg=BG)
+        actions.pack(fill="x", padx=14, pady=(0, 12))
+        self.restore_btn = ttk.Button(actions, text="Restore selected…", style="Accent.TButton",
+                                      command=self.restore_selected)
+        self.restore_btn.pack(side="left")
+        self.delete_btn = ttk.Button(actions, text="Delete selected…", command=self.delete_selected)
+        self.delete_btn.pack(side="left", padx=6)
+        self.prune_btn = ttk.Button(actions, text="Prune old (keep 20)", command=self.prune_old)
+        self.prune_btn.pack(side="left", padx=6)
+        ttk.Button(actions, text="Refresh", command=self.refresh).pack(side="left", padx=6)
+        ttk.Button(actions, text="Close", command=self.destroy).pack(side="right")
+        self._by_iid: dict[str, dict] = {}
+        self.refresh()
+
+    def refresh(self):
+        records = [r for r in self.ledger.records(include_pruned=False)
+                   if r.get("event") in ("import", "pre-restore")]
+        for iid in self.tree.get_children():
+            self.tree.delete(iid)
+        self._by_iid = {}
+        for idx, rec in enumerate(records):
+            iid = f"b{idx}"
+            self._by_iid[iid] = rec
+            files = rec.get("files") or []
+            names = ", ".join(os.path.basename(f.get("original", "")) for f in files if f.get("original"))
+            summary = rec.get("summary") or {}
+            bits = ", ".join(f"{k}={v}" for k, v in summary.items()
+                             if k not in ("target_db",) and isinstance(v, (str, int, float, bool)))
+            self.tree.insert("", "end", iid=iid, values=(
+                rec.get("id", ""), rec.get("created_at", ""), rec.get("event", "import"),
+                rec.get("kind", ""), os.path.basename(rec.get("target", "")),
+                names or "(no existing files)", bits))
+        self.status_label.configure(text=f"{len(records)} backup(s) · keep 20 per target")
+        return records
+
+    def _selected_record(self) -> dict | None:
+        sel = self.tree.selection()
+        if not sel:
+            return None
+        return self._by_iid.get(sel[0])
+
+    def restore_selected(self, confirm: bool = True):
+        rec = self._selected_record()
+        if not rec:
+            messagebox.showinfo("CoPOS Import Backups", "Select a backup to restore first.")
+            return None
+        return self.restore_id(rec["id"], confirm=confirm)
+
+    def restore_id(self, backup_id: str, confirm: bool = True):
+        rec = self.ledger.get(backup_id)
+        if not rec:
+            messagebox.showerror("CoPOS Import Backups", f"Backup {backup_id} was not found.")
+            return None
+        if confirm:
+            ok = messagebox.askyesno(
+                "Restore CoPOS import backup",
+                f"Restore {rec.get('kind')} backup {backup_id}?\n\n"
+                "The current state is snapshotted first, so this restore is itself reversible.\n"
+                "It is best to close barcode-inventory before restoring local SQLite files.",
+            )
+            if not ok:
+                return None
+        try:
+            res = self.ledger.restore(backup_id)
+        except Exception as exc:  # noqa: BLE001
+            self.app.log(f"ERROR restoring backup {backup_id}: {exc}")
+            messagebox.showerror("Restore failed", str(exc))
+            return None
+        msg = (f"Restored {len(res.get('restored', []))} file(s); removed "
+               f"{len(res.get('removed', []))} import-created file(s). Safety backup: "
+               f"{res.get('safety_backup_id')}")
+        self.app.log(f"Restored backup {backup_id}: {msg}")
+        self.status_label.configure(text=msg)
+        self.refresh()
+        if self.on_restored is not None:
+            try:
+                self.on_restored(res)
+            except Exception:
+                pass
+        elif hasattr(self.app, "reload_export_preview"):
+            try:
+                self.app.reload_export_preview()
+            except Exception:
+                pass
+        return res
+
+    def delete_selected(self, confirm: bool = True):
+        rec = self._selected_record()
+        if not rec:
+            messagebox.showinfo("CoPOS Import Backups", "Select a backup to delete first.")
+            return None
+        if rec.get("event") == "restore":
+            messagebox.showinfo("CoPOS Import Backups", "Restore history rows cannot be deleted.")
+            return None
+        if confirm:
+            ok = messagebox.askyesno(
+                "Delete CoPOS import backup",
+                f"Delete backup {rec['id']}?\n{rec.get('backup_dir', '')}\n\n"
+                "This removes the snapshot directory; the ledger row stays as history.",
+            )
+            if not ok:
+                return None
+        try:
+            res = self.ledger.delete(rec["id"])
+        except Exception as exc:  # noqa: BLE001
+            messagebox.showerror("Delete failed", str(exc))
+            return None
+        self.app.log(f"Deleted CoPOS import backup {rec['id']}")
+        self.refresh()
+        return res
+
+    def prune_old(self, confirm: bool = True):
+        if confirm:
+            ok = messagebox.askyesno(
+                "Prune old backups",
+                "Keep only the 20 newest backup snapshots per target and remove older ones?")
+            if not ok:
+                return None
+        pruned = self.ledger.prune(keep=bk.KEEP_DEFAULT)
+        self.app.log(f"Pruned {len(pruned)} old CoPOS backup(s)")
+        self.status_label.configure(text=f"Pruned {len(pruned)} old backup(s)")
+        self.refresh()
+        return pruned
 
 
 def nz_yn(value, default="N"):

@@ -5,6 +5,8 @@ __pycache__/
 *.db-shm
 copos-mapping.json
 copos-out/
+backups/
 manifest.json
+!fixtures/**/manifest.json
 samples/*.tmp
 .DS_Store

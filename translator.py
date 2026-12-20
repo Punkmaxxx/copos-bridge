@@ -25,6 +25,7 @@ import time
 import urllib.parse
 from dataclasses import dataclass, field
 
+import backups as backups_mod
 import copos_formats as fmt
 import normalize as nz
 from store import BridgeStore, now_iso
@@ -1328,15 +1329,24 @@ def apply_import_plan(plan: dict, barcode_dir: str,
             touched_files.add(e["local"]["file"])
         elif e["status"] == "new" and apply_new and e.get("fill", {}).get("upc"):
             touched_files.add(target_path)
-    backup = _backup_dir(barcode_dir)
-    _backup_db_files(barcode_dir, list(touched_files), backup)
+    ledger = backups_mod.BackupLedger(barcode_dir)
+    backup_record = ledger.create(
+        "import-items", target_path, list(touched_files),
+        source_files=[os.path.basename(p) for p in (plan.get("source_files") or [])] if isinstance(plan.get("source_files"), list) else [],
+        metadata={"target_label": target_label, "fields": selected_fields,
+                  "overwrite": bool(overwrite), "overwrite_qty": bool(overwrite_qty),
+                  "copos_target": bool(copos_target)},
+        summary={"added": 0, "updated": 0, "skipped": 0},
+    )
+    backup = backup_record["backup_dir"]
     if target_path in touched_files and not copos_target:
         ensure_products_db(target_path)
 
     summary = {"added": 0, "updated": 0, "skipped": 0,
                "conflicts": sum(len(e.get("conflicts", [])) for e in plan["entries"]
                                 if e["status"] == "matched"),
-               "duplicates_copos": 0, "backup_dir": backup, "target_db": target_path,
+               "duplicates_copos": 0, "backup_dir": backup,
+               "backup_id": backup_record["id"], "target_db": target_path,
                "fields": selected_fields, "items": []}
     conns: dict[str, sqlite3.Connection] = {}
 
@@ -1627,6 +1637,12 @@ def apply_import_plan(plan: dict, barcode_dir: str,
         for c in conns.values():
             c.close()
 
+    ledger.finalize(backup_record["id"], summary={
+        "added": summary["added"], "updated": summary["updated"],
+        "skipped": summary["skipped"], "conflicts": summary["conflicts"],
+        "duplicates_copos": summary["duplicates_copos"],
+        "target_db": summary["target_db"],
+    }, status="applied")
     if store is not None:
         summary["entries"] = len(plan["entries"])
         summary["source"] = "copos"
@@ -1831,8 +1847,13 @@ def apply_counts(comparison: dict, barcode_dir: str,
     ts = now_iso()
     touched = {e["local"]["file"] for e in comparison["entries"]
                if e["status"] in ("match", "variance") and e.get("local")}
-    backup = _backup_dir(barcode_dir)
-    _backup_db_files(barcode_dir, list(touched), backup)
+    ledger = backups_mod.BackupLedger(barcode_dir)
+    backup_record = ledger.create(
+        "import-counts", barcode_dir, list(touched),
+        metadata={"count_month": comparison.get("count_month", "")},
+        summary={"updated": 0},
+    )
+    backup = backup_record["backup_dir"]
     updated = 0
     items = []
     conns: dict[str, sqlite3.Connection] = {}
@@ -1885,10 +1906,15 @@ def apply_counts(comparison: dict, barcode_dir: str,
     finally:
         for c in conns.values():
             c.close()
+    ledger.finalize(backup_record["id"], summary={
+        "updated": updated,
+        "count_month": comparison.get("count_month", ""),
+    }, status="applied")
     if store is not None:
         store.audit("import", "apply-counts", comparison.get("count_month", ""),
                     json.dumps({"updated": updated}))
-    return {"updated": updated, "backup_dir": backup, "items": items,
+    return {"updated": updated, "backup_dir": backup,
+            "backup_id": backup_record["id"], "items": items,
             "count_month": comparison.get("count_month", "")}
 
 
