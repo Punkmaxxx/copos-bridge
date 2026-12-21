@@ -24,8 +24,8 @@ Everything is stdlib-only Python 3.10+; runtime data is git-ignored.
 
 ## Current snapshot (2026-12-21 — authoritative)
 
-- Working tree clean on `main`; docs current; desktop + web parity verified. Production Worker **`8a5108a0-e34f-463b-ab4e-eaae9bdc8bf8`**, shell cache **`spoiled-rotten-shell-v41`**.
-- Tests: `test_copos_bridge.py` **49/49** (Xvfb), integration **1** pass; sibling web suite **82/82**; desktop inventory **149/149**, spoilage **39/39**, copos-sim **42/42**.
+- Working tree clean on `main`; docs current; desktop + web parity verified. Production Worker **`48f2cd5b-5b21-4592-8300-4c8f094d337f`**, shell cache **`spoiled-rotten-shell-v43`**.
+- Tests: `test_copos_bridge.py` **49/49** (Xvfb), integration **1** pass; sibling web suite **84/84**; desktop inventory **149/149**, spoilage **39/39**, copos-sim **42/42**.
 - **New-item safety:** web `optNoNew` defaults checked; Apply with `apply_new:true` prompts "Are you sure you want to write X new items?" (new CoPOS codes × targets; Cancel is a no-op). Desktop `apply_new_var` defaults False; `_apply_clicked` askyesno confirmation when enabled, Cancel logs and returns no-op.
 - **Targets / multi-write:** web Import target dropdown follows checked **2. Databases to update / scope** (checked DBs individually + **Write selected databases (N)** when >1 + New database label…; **Deselect all databases** clears scope). Single target is target-only; multi-write plans matched entries for every selected DB containing the UPC and new entries targeting every selected DB (created in each unless Do not create new items is on; no new DB creation in multi mode). Server handles `write_mode:"selected"` + `db_slugs`; single mode stays target-only.
 - **Desktop source:** `default_barcode_dir()` prefers `barcode-inventory/databases` when aisle DBs exist (copos-sim.db only fallback); Import tab has Database / source bar (entry, Folder…, DB file…, Barcode DBs, Reload); Xvfb smoke verified 18 scope vars/targets.
@@ -34,8 +34,8 @@ Everything is stdlib-only Python 3.10+; runtime data is git-ignored.
 
 ## Development history (newest-first; historical notes)
 
-- **New-item safety (2026-12-20):** web `optNoNew` defaults checked; Apply import with `apply_new:true` confirms "Are you sure you want to write X new items?" (X = new CoPOS codes × targets, Cancel no-op). Desktop `apply_new_var` defaults False; `_apply_clicked` confirms with askyesno when enabled and logs cancellation. Tests bridge 49/49 (+ GUI default-off + confirm-cancel test); web 82/82; Worker `8a5108a0-e34f-463b-ab4e-eaae9bdc8bf8`, shell v41.
-- **Import target/scope fixes (2026-12-20; current behavior in snapshot above):** desktop default source now prefers `barcode-inventory/databases` and Import tab has Database / source bar; web target dropdown follows checked scope with **Write selected databases** multi-write + **Deselect all databases** (formerly all-DB single-target mode was superseded). Tests bridge 49/49, web 82/82.
+- **New-item safety (2026-12-20):** web `optNoNew` defaults checked; Apply import with `apply_new:true` confirms "Are you sure you want to write X new items?" (X = new CoPOS codes × targets, Cancel no-op). Desktop `apply_new_var` defaults False; `_apply_clicked` confirms with askyesno when enabled and logs cancellation. Tests bridge 49/49 (+ GUI default-off + confirm-cancel test); web 84/84; Worker `48f2cd5b-5b21-4592-8300-4c8f094d337f`, shell v41.
+- **Import target/scope fixes (2026-12-20; current behavior in snapshot above):** desktop default source now prefers `barcode-inventory/databases` and Import tab has Database / source bar; web target dropdown follows checked scope with **Write selected databases** multi-write + **Deselect all databases** (formerly all-DB single-target mode was superseded). Tests bridge 49/49, web 84/84.
 
 - Working tree on `main`, docs current with a concise **Features** list in
   `README.md` and architecture/decisions here.
