@@ -24,6 +24,8 @@ Everything is stdlib-only Python 3.10+; runtime data is git-ignored.
 
 ## Current state (2026-12-19)
 
+- **Import target/scope fixes (2026-12-20):** desktop Bridge `default_barcode_dir()` now prefers `barcode-inventory/databases` when aisle SQLite DBs exist (sim DB only fallback) and the Import ← CoPOS tab shows a Database / source bar (entry, Folder…, DB file…, Barcode DBs, Reload) so multiple aisle databases appear as scopes/targets (Xvfb smoke: 18 scope vars, all target values). Web Item imports: bottom Target database lists all cloud DBs + new and is authoritative single destination (`target_only`, target_slug/target_label; matched updates and new items restricted to target in `buildImportPlan` and `handleBridgeImportItems`); top checkboxes renamed **Counts & export scope** for counts/export. Web tests 81/81 (+ target-only/new-target test), bridge tests 48/48.
+
 - Working tree on `main`, docs current with a concise **Features** list in
   `README.md` and architecture/decisions here.
 - **Clean adapter contract + reversible backups (2026-12-20):** added

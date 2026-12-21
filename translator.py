@@ -1927,12 +1927,18 @@ def default_sim_db_path() -> str:
 
 
 def default_barcode_dir() -> str:
-    """Default to the built copos-sim CoPOS database if present."""
+    """Prefer the barcode-inventory aisle databases folder (multi-database
+    selection), falling back to the built copos-sim database only when the
+    aisle folder is absent/empty."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    candidate = os.path.join(os.path.dirname(here), "barcode-inventory", "databases")
+    if os.path.isdir(candidate) and any(
+        f.lower().endswith((".db", ".sqlite", ".sqlite3")) for f in os.listdir(candidate)
+    ):
+        return candidate
     sim_db = default_sim_db_path()
     if _path_is_copos_items_db(sim_db):
         return sim_db
-    here = os.path.dirname(os.path.abspath(__file__))
-    candidate = os.path.join(os.path.dirname(here), "barcode-inventory", "databases")
     if os.path.isdir(candidate):
         return candidate
     return os.path.join(here, "barcode-inventory-databases")

@@ -268,6 +268,19 @@ class BridgeApp(tk.Tk):
 
     def _build_import_tab(self):
         root = self.import_tab
+        source_panel = tk.Frame(root, bg=PANEL, highlightthickness=1, highlightbackground=BORDER)
+        source_panel.pack(fill="x", pady=(8, 6))
+        tk.Label(source_panel, text="Database / source (aisle databases folder or .db file):", bg=PANEL, fg=MUTED,
+                 font=(self.ui_font, 10)).grid(row=0, column=0, sticky="w", padx=10, pady=(6, 2))
+        ttk.Entry(source_panel, textvariable=self.barcode_var, width=48, font=(self.ui_font, 10)).grid(
+            row=1, column=0, sticky="we", padx=10, pady=(0, 6))
+        ttk.Button(source_panel, text="Folder…", command=self._browse_barcode_dir).grid(row=1, column=1, padx=2, pady=(0, 6))
+        ttk.Button(source_panel, text="DB file…", command=self._browse_database_file).grid(row=1, column=2, padx=2, pady=(0, 6))
+        ttk.Button(source_panel, text="Barcode DBs", command=self._use_barcode_folder).grid(row=1, column=3, padx=2, pady=(0, 6))
+        ttk.Button(source_panel, text="Reload", command=self.reload_export_preview).grid(row=1, column=4, padx=(2, 10), pady=(0, 6))
+        tk.Label(source_panel, text="Choose the barcode-inventory databases folder to select aisle databases below; choose copos-sim.db only when targeting the simulator store.",
+                 bg=PANEL, fg=MUTED, font=(self.ui_font, 9)).grid(row=2, column=0, columnspan=5, sticky="w", padx=10, pady=(0, 6))
+        source_panel.columnconfigure(0, weight=1)
         files_panel = tk.Frame(root, bg=PANEL, highlightthickness=1, highlightbackground=BORDER)
         files_panel.pack(fill="x", pady=(8, 6))
         head = tk.Frame(files_panel, bg=PANEL)
@@ -437,6 +450,15 @@ class BridgeApp(tk.Tk):
             self.log(f"Simulator database not found: {sim}")
             return
         self.barcode_var.set(sim)
+        self.reload_export_preview()
+
+    def _use_barcode_folder(self):
+        here = os.path.dirname(os.path.abspath(__file__))
+        folder = os.path.join(os.path.dirname(here), "barcode-inventory", "databases")
+        if not os.path.isdir(folder):
+            self.log(f"Barcode-inventory databases folder not found: {folder}")
+            return
+        self.barcode_var.set(folder)
         self.reload_export_preview()
 
     def _rebuild_db_scope(self):

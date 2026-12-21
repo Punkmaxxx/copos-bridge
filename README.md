@@ -30,6 +30,8 @@ sibling apps. Desktop GUI (`bridge_app.py`) and terminal CLI
 
 **Contract & fixtures:** [`docs/ADAPTER_CONTRACT.md`](docs/ADAPTER_CONTRACT.md) · [`docs/templates/`](docs/templates/) · [`fixtures/`](fixtures/README.md) · `backups.py` (ledger/restore/prune; CLI + GUI Restore).
 
+- **Import target / source fixes:** the Import tab now has its own **Database / source** bar (entry + Folder… + DB file… + Barcode DBs + Reload). The default source prefers `barcode-inventory/databases` when aisle databases exist (copos-sim.db is a fallback), so all aisle databases are listed as selectable import scopes and target choices. In the web bridge, the bottom **Import target database** dropdown lists **all** cloud databases (+ New database label…), is the authoritative destination for item imports, and matched updates/new items write only to that single target — top checkboxes remain **Counts & export scope** (counts/export only). Desktop item imports likewise update only selected scope databases and send new items to the chosen target.
+
 ## Web version
 
 A cloud sibling lives in `spoilage-tracker/web` at
