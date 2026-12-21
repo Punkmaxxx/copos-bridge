@@ -103,11 +103,16 @@ no sales history, no TLOG export).
   `--overwrite-qty` additionally writes QOH (still only when `qty_on_hand` is
   selected and CoPOS supplied a value).
 - `--no-new` prevents creation of new local items.
-- `--db-scope DB[,DB]` restricts matching/updates to selected databases; an
-  existing target outside the scope is refused; an explicit new target label
-  is allowed.
-- New items go to the target labeled DB (default `copos-import`, or current
-  CoPOS simulator DB when targeting a CoPOS `items` DB).
+- `--db-scope DB[,DB]` restricts matching/updates to selected databases; in the
+  desktop/CLI path an existing target outside the scope is refused; explicit new
+  target labels are allowed. In the web bridge, **2. Databases to update /
+  scope** drives the target dropdown (single chosen DB = target-only; **Write
+  selected databases** = matched updates in every checked DB containing the UPC
+  and new items in each checked DB unless `Do not create new items` is checked;
+  **Deselect all databases** clears scope; no new DB creation in multi mode).
+- `--no-new` / web **Do not create new items** (checked by default on web)
+  prevents creation of new local items; the web bridge confirms the total new
+  item count before writing when unchecked.
 
 ## 5. Reversible imports: pre-write backups, manifest, ledger, restore
 

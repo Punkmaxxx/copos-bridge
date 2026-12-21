@@ -22,10 +22,20 @@ the CoPOS POS system's tab-delimited file interfaces:
 
 Everything is stdlib-only Python 3.10+; runtime data is git-ignored.
 
-## Current state (2026-12-19)
+## Current snapshot (2026-12-21 — authoritative)
 
-- **New-item safety (2026-12-20):** web `optNoNew` defaults checked; Apply import with `apply_new:true` confirms "Are you sure you want to write X new items?" (X = new CoPOS codes × targets, Cancel no-op). Desktop `apply_new_var` defaults False; `_apply_clicked` confirms with askyesno when enabled and logs cancellation. Tests bridge 49/49 (+ GUI default-off + confirm-cancel test); web 82/82; Worker `8a5108a0-e34f-463b-ab4e-eaae9bdc8bf8`, shell v37.
-- **Import target/scope fixes (2026-12-20):** desktop Bridge `default_barcode_dir()` now prefers `barcode-inventory/databases` when aisle SQLite DBs exist (sim DB only fallback) and the Import ← CoPOS tab shows a Database / source bar (entry, Folder…, DB file…, Barcode DBs, Reload) so multiple aisle databases appear as scopes/targets (Xvfb smoke: 18 scope vars, all target values). Web Item imports: bottom Target database lists all cloud DBs + new and is authoritative single destination (`target_only`, target_slug/target_label; matched updates and new items restricted to target in `buildImportPlan` and `handleBridgeImportItems`); top checkboxes renamed **Counts & export scope** for counts/export. Web tests 81/81 (+ target-only/new-target test), bridge tests 48/48.
+- Working tree clean on `main`; docs current; desktop + web parity verified. Production Worker **`8a5108a0-e34f-463b-ab4e-eaae9bdc8bf8`**, shell cache **`spoiled-rotten-shell-v41`**.
+- Tests: `test_copos_bridge.py` **49/49** (Xvfb), integration **1** pass; sibling web suite **82/82**; desktop inventory **149/149**, spoilage **39/39**, copos-sim **42/42**.
+- **New-item safety:** web `optNoNew` defaults checked; Apply with `apply_new:true` prompts "Are you sure you want to write X new items?" (new CoPOS codes × targets; Cancel is a no-op). Desktop `apply_new_var` defaults False; `_apply_clicked` askyesno confirmation when enabled, Cancel logs and returns no-op.
+- **Targets / multi-write:** web Import target dropdown follows checked **2. Databases to update / scope** (checked DBs individually + **Write selected databases (N)** when >1 + New database label…; **Deselect all databases** clears scope). Single target is target-only; multi-write plans matched entries for every selected DB containing the UPC and new entries targeting every selected DB (created in each unless Do not create new items is on; no new DB creation in multi mode). Server handles `write_mode:"selected"` + `db_slugs`; single mode stays target-only.
+- **Desktop source:** `default_barcode_dir()` prefers `barcode-inventory/databases` when aisle DBs exist (copos-sim.db only fallback); Import tab has Database / source bar (entry, Folder…, DB file…, Barcode DBs, Reload); Xvfb smoke verified 18 scope vars/targets.
+- **Earlier layers retained:** clean adapter contract + synthetic fixtures, pre-write backup ledger/Restore CLI+GUI (20 per target), field/heading-only imports (Vendor/Cost/Price/etc), XLSX/counts/ZIP, CoPOS simulator database backend, web `/co-pos/bridge/` in `spoilage-tracker/web`.
+- Older dated notes below are chronological history; any old deploy IDs/counts/behavior they mention are superseded by this snapshot.
+
+## Development history (newest-first; historical notes)
+
+- **New-item safety (2026-12-20):** web `optNoNew` defaults checked; Apply import with `apply_new:true` confirms "Are you sure you want to write X new items?" (X = new CoPOS codes × targets, Cancel no-op). Desktop `apply_new_var` defaults False; `_apply_clicked` confirms with askyesno when enabled and logs cancellation. Tests bridge 49/49 (+ GUI default-off + confirm-cancel test); web 82/82; Worker `8a5108a0-e34f-463b-ab4e-eaae9bdc8bf8`, shell v41.
+- **Import target/scope fixes (2026-12-20; current behavior in snapshot above):** desktop default source now prefers `barcode-inventory/databases` and Import tab has Database / source bar; web target dropdown follows checked scope with **Write selected databases** multi-write + **Deselect all databases** (formerly all-DB single-target mode was superseded). Tests bridge 49/49, web 82/82.
 
 - Working tree on `main`, docs current with a concise **Features** list in
   `README.md` and architecture/decisions here.
@@ -81,7 +91,7 @@ Everything is stdlib-only Python 3.10+; runtime data is git-ignored.
   plus local D1 API check) and database-scope plan/count filtering in web Node
   tests. Working tree committed/pushed after this pass; see root HANDOFF for
   the dedicated Cloudflare D1 split.
-- **CoPOS simulator database backend (2026-12-20):** `default_barcode_dir()` now prefers the built sibling `../copos-sim/copos-sim.db`; `load_local_catalog()` auto-detects a `.db` file as a CoPOS `items` database (also supports a single barcode-inventory `products` DB), while folders keep the existing multi-DB products path. Top GUI field is now **Database (CoPOS sim .db or barcode-inventory folder)** with **DB file… / Folder… / Sim DB / Reload**; changing it switches databases for that preview/import without persisting, and restarting or **Sim DB** returns to the built simulator DB. Imports onto a CoPOS DB apply selected fields directly to `items` (description, brand_code, vendor_code, category_code, pack_size, unit_srp, unit_cost, qty_on_hand), insert new items with sequential `item_int`, fill empty target rows only, and back up next to the DB under `<dirname>/backups/copos-bridge-<ts>/`; counts apply update `qty_on_hand`. Export previews from the sim DB. New tests cover CoPOS DB catalog/export, isolated vendor/cost/price amend with backup, new insert/fill-empty, and count apply. Tests at that stage: `test_copos_bridge.py` 39 + integration 1 (now 42 + 1).
+- **CoPOS simulator database backend (2026-12-20; superseded preference — current default prefers `barcode-inventory/databases` when aisle DBs exist, sim DB fallback):** `default_barcode_dir()` then preferred the built sibling `../copos-sim/copos-sim.db`; `load_local_catalog()` auto-detects a `.db` file as a CoPOS `items` database (also supports a single barcode-inventory `products` DB), while folders keep the existing multi-DB products path. Top GUI field is now **Database (CoPOS sim .db or barcode-inventory folder)** with **DB file… / Folder… / Sim DB / Reload**; changing it switches databases for that preview/import without persisting, and restarting or **Sim DB** returns to the built simulator DB. Imports onto a CoPOS DB apply selected fields directly to `items` (description, brand_code, vendor_code, category_code, pack_size, unit_srp, unit_cost, qty_on_hand), insert new items with sequential `item_int`, fill empty target rows only, and back up next to the DB under `<dirname>/backups/copos-bridge-<ts>/`; counts apply update `qty_on_hand`. Export previews from the sim DB. New tests cover CoPOS DB catalog/export, isolated vendor/cost/price amend with backup, new insert/fill-empty, and count apply. Tests at that stage: `test_copos_bridge.py` 39 + integration 1 (now 42 + 1).
 - **Vendor/cost field imports (2026-12-20):** added `vendor` (CoPOS `Vendor Code` / `Vendor` / `Vendor Name`) and `cost` (`Unit Cost` / `Cost`) to `FIELD_SPECS` alongside the existing fields. Matched rows fill empty vendor/cost and report differing values as conflicts; `--overwrite`/GUI overwrite amends them, while `--no-new`/Create new items off keeps changes to existing entries. New rows filled by restricted selections include only selected keys; legacy DBs without vendor/cost columns are gated by schema capability (vendor maps to manufacturer where applicable). GUI Import tab now uses an 8-checkbox 4x2 grid with Vendors only / Costs only / Prices only / All fields presets and adds our/CoPOS vendor and cost columns to the preview. Web bridge has the same checkboxes/presets and API field handling. Tests at that stage: `test_copos_bridge.py` 35 + integration 1; web `npm test` 57/57 (now 42 + 1 and 60/60). Live-tested vendor-only and cost-only updates on disposable D1 and amended existing vendor/cost without touching price.
 - **Web version (2026-12-19):** bridge also runs in the
   `spoilage-tracker/web` Worker/D1 site at
@@ -147,7 +157,7 @@ templates (no CoPOS source/binaries are included here):
 | `backups.py` | Reversible pre-write snapshot manifest + JSONL ledger + restore/prune/delete |
 | `docs/` / `fixtures/` | Clean adapter contract, header templates, synthetic pack-basic/pack-edge fixture packs |
 | `samples/` | Synthetic files generated using the codecs (not copied from CoPOS templates) |
-| `test_copos_bridge.py` | 48 offline tests incl. GUI smoke, scope/XLSX/counts GUI, current-schema compatibility, backup ledger/restore/retention, synthetic fixture packs and Backups dialog |
+| `test_copos_bridge.py` | 49 offline tests incl. GUI smoke, scope/XLSX/counts GUI, current-schema compatibility, backup ledger/restore/retention, synthetic fixture packs, Backups dialog, and new-item default/confirmation dialog |
 | `test_integration_copos_sim.py` | Cross-repo round trip with `../copos-sim` |
 
 ### Design decisions worth remembering
@@ -240,7 +250,7 @@ templates (no CoPOS source/binaries are included here):
 
 ## Verification status
 
-- `python3 -m unittest test_copos_bridge -v` — **48 tests, pass**
+- `python3 -m unittest test_copos_bridge -v` — **49 tests, pass**
   (`xvfb-run` for GUI smoke; headless skips just that test). Field-selection
   tests cover heading resolution, price-only plan/apply/overwrite (including
   qty untouched even with `--overwrite-qty` unless Qty is selected), qty-only

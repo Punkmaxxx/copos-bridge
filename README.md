@@ -30,8 +30,16 @@ sibling apps. Desktop GUI (`bridge_app.py`) and terminal CLI
 
 **Contract & fixtures:** [`docs/ADAPTER_CONTRACT.md`](docs/ADAPTER_CONTRACT.md) · [`docs/templates/`](docs/templates/) · [`fixtures/`](fixtures/README.md) · `backups.py` (ledger/restore/prune; CLI + GUI Restore).
 
+## Current status (2026-12-21)
+
+- Desktop + web bridge parity complete for field-selective imports, database scope/targeted multi-write, safe new-item defaults, XLSX/counts/ZIP, backups/ledger/Restore, and the clean adapter contract/fixtures.
+- Production web deployment: Worker `8a5108a0-e34f-463b-ab4e-eaae9bdc8bf8`, shell cache `spoiled-rotten-shell-v41`; tests: `test_copos_bridge.py` **49/49**, web `spoilage-tracker/web` **82/82**, `copos-sim` **42/42**, inventory desktop **149/149**, spoilage desktop **39/39**.
+- **New-item safety:** web `Do not create new items` is checked by default; when unchecked, Apply import confirms **"Are you sure you want to write X new items?"** (X = new CoPOS codes × target databases; Cancel applies nothing). Desktop **Create new items** defaults off and asks a yes/no confirmation with the new-item count when enabled.
+- **Web multi-write:** **Write selected databases** writes matched updates to every checked DB containing the UPC and creates new items in each checked DB (unless Do not create new items is on); single-target mode writes only the chosen DB. **Deselect all databases** clears the scope.
+- **Desktop import source:** `default_barcode_dir()` prefers `barcode-inventory/databases` when aisle DBs exist; the Import tab has a **Database / source** bar with Folder… / DB file… / Barcode DBs / Reload; Xvfb smoke showed 18 scopes and all target choices.
+
 - **New-item safety defaults:** web **Do not create new items** is checked by default; unchecking it prompts "Are you sure you want to write X new items?" before Apply import (multi-write multiplies by selected DB count). Desktop **Create new items** defaults off and confirms the new-item count with a yes/no dialog when enabled.
-- **Import target / source fixes:** web Target dropdown now lists only databases checked in the import scope, plus **Write selected databases (N)** to update all checked DBs at once (matched rows updated in every selected DB containing the UPC; new items created in each selected DB unless Create new items is off); single selected DB remains target-only.  the Import tab now has its own **Database / source** bar (entry + Folder… + DB file… + Barcode DBs + Reload). The default source prefers `barcode-inventory/databases` when aisle databases exist (copos-sim.db is a fallback), so all aisle databases are listed as selectable import scopes and target choices. In the web bridge, the bottom **Import target database** dropdown lists **all** cloud databases (+ New database label…), is the authoritative destination for item imports, and matched updates/new items write only to that single target — top checkboxes remain **Counts & export scope** (counts/export only). Desktop item imports likewise update only selected scope databases and send new items to the chosen target.
+- **Import target / source fixes (current):** web **2. Databases to update / scope** checkboxes drive both counts/export and the item import target: the **Import target** dropdown lists only checked databases, plus **Write selected databases (N)** when >1 are checked, plus **New database label…**; **Deselect all databases** clears the checked scope. Single-target choice matches/writes only that database; **Write selected databases** updates matched rows in every checked DB containing the UPC and creates new items in each checked DB (unless Do not create new items is on); counts stay scoped to checked DBs. Desktop Import ← CoPOS has its own **Database / source** bar (entry + Folder… + DB file… + Barcode DBs + Reload) and `default_barcode_dir()` prefers `barcode-inventory/databases` when aisle DBs exist (`copos-sim.db` only fallback), so all 18 aisle databases appear as scopes/target choices. Desktop item imports update selected scope DBs and send new items to the chosen target database.
 
 ## Web version
 
@@ -46,12 +54,14 @@ A cloud sibling lives in `spoilage-tracker/web` at
 - **Import ← CoPOS** — browser-parsed CoPOS 4.1 `.xlsx`, `ITEMS###.TXT`,
   `IPTMP###.TXT` (price rows), counts (`INYYYYMM.TXT`), reference
   ITMCAT/location files, and sale/movement/TLOG summary parsers. Both Export
-  and Import share a **Databases to update** scope picker so only checked
-  cloud inventory databases are matched/updated (target choices are limited to
-  the checked databases; a new target label is explicit). Field/heading
-  checkboxes (Title, Brand, Vendor, Category, Size, Price, Cost, Qty; presets
-  `All fields` / `Vendors only` / `Costs only` / `Prices only`), overwrite / qty
-  overwrite / no-new-item switches, target DB or new DB label, local preview
+  and Import share a **Databases to update / scope** picker; targets list the
+  checked DBs individually plus **Write selected databases** for multi-write
+  (or a new DB label), with **Deselect all databases** clearing the scope.
+  Field/heading checkboxes (Title, Brand, Vendor, Category, Size, Price, Cost,
+  Qty; presets `All fields` / `Vendors only` / `Costs only` / `Prices only`),
+  overwrite / qty overwrite / no-new-item switches (Do not create new items is
+  checked by default and unchecked Apply asks to confirm the new-item count),
+  target DB or new DB label, local preview
   of matched/new/conflicts/duplicate CoPOS rows, then batched safe apply via
   the Worker API using the shared catalog and field-update metadata. Counts
   compare/apply preserve the shelf/back stock split and report unknown codes.
@@ -433,14 +443,14 @@ Tables: `copos_items`, `copos_categories`, `sales`, `sale_lines`,
 | `copos_bridge_cli.py` | Argparse CLI over the same translator |
 | `copos-mapping.example.json` | Template for the git-ignored `copos-mapping.json` |
 | `samples/` | Synthetic example CoPOS files in every supported layout |
-| `test_copos_bridge.py` | 48 offline tests: normalisation, codecs, store, export, mapping, import plan/apply/overwrite, field/heading-only selection, counts, TLOG, current-schema compatibility, backup ledger/restore/retention, synthetic fixture packs, CLI, GUI smoke + Backups dialog |
+| `test_copos_bridge.py` | 49 offline tests: normalisation, codecs, store, export, mapping, import plan/apply/overwrite, field/heading-only selection, counts, TLOG, current-schema compatibility, backup ledger/restore/retention, synthetic fixture packs, CLI, GUI smoke + Backups dialog |
 | `test_integration_copos_sim.py` | Round-trip integration against sibling `../copos-sim` (skipped if absent) |
 | `copos-bridge.db`, `copos-mapping.json`, `copos-out/` | Runtime files (git-ignored) |
 
 ## Tests
 
 ```bash
-python3 -m unittest test_copos_bridge -v          # 48 tests (GUI skipped without display)
+python3 -m unittest test_copos_bridge -v          # 49 tests (GUI skipped without display)
 xvfb-run -a python3 -m unittest test_copos_bridge -v   # includes GUI smoke
 python3 -m unittest test_integration_copos_sim -v      # 1 test; needs ../copos-sim sibling
 ```
