@@ -315,7 +315,7 @@ class BridgeApp(tk.Tk):
         self.target_combo.pack(side="left", padx=6)
         self.overwrite_var = tk.BooleanVar(value=False)
         self.overwrite_qty_var = tk.BooleanVar(value=False)
-        self.apply_new_var = tk.BooleanVar(value=True)
+        self.apply_new_var = tk.BooleanVar(value=False)
         ttk.Checkbutton(row, text="Overwrite existing fields", variable=self.overwrite_var).pack(side="left", padx=(12, 4))
         ttk.Checkbutton(row, text="Overwrite quantities", variable=self.overwrite_qty_var).pack(side="left", padx=(4, 4))
         ttk.Checkbutton(row, text="Create new items", variable=self.apply_new_var).pack(side="left", padx=(4, 12))
@@ -354,7 +354,7 @@ class BridgeApp(tk.Tk):
                  "Vendor Code → Vendor · Item Category Code → Category · Pack Size → Size · "
                  "Unit SRP → Price · Unit Cost → Cost · Inventory QOH → Qty. "
                  "Untick anything you don't want written; tick 'Overwrite existing fields' to amend differing vendor/cost/price values. "
-                 "To amend existing entries only, turn off 'Create new items'.",
+                 "Create new items is off by default; if you turn it on, Apply asks you to confirm the number of new items.",
             bg=PANEL, fg=MUTED, font=(self.ui_font, 9), anchor="w", justify="left", wraplength=1120)
         self.fields_hint.pack(fill="x", padx=8, pady=(0, 8))
 
@@ -1064,6 +1064,17 @@ class BridgeApp(tk.Tk):
             self.preview_import()
         if self.plan is None:
             return
+        if self.apply_new_var.get():
+            new_count = int((self.plan.get("counts") or {}).get("new", 0) or 0)
+            target_label = self.target_var.get().strip() or "copos-import"
+            if not messagebox.askyesno(
+                "Confirm new items",
+                f"Are you sure you want to write {new_count} new items?\n\n"
+                f"Target database for new items: {target_label}\n"
+                "Untick 'Create new items' if you only want to update existing products.",
+            ):
+                self.log("Import cancelled — new items confirmation declined.")
+                return
         try:
             res = self.apply_import()
         except Exception as exc:  # noqa: BLE001 - shown in GUI

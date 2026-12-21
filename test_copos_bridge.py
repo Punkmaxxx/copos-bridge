@@ -1448,7 +1448,9 @@ class GuiTests(unittest.TestCase):
             self.assertEqual(plan["counts"]["new"], 3)
             self.assertEqual(len(app.import_tree.get_children()), 6)
             self.assertIn("matched", app.import_status.cget("text"))
-            # apply with target label
+            # apply with target label (creation is opt-in; default is update-only)
+            self.assertFalse(app.apply_new_var.get())
+            app.apply_new_var.set(True)
             app.target_var.set("copos-gui-target")
             res = app.apply_import()
             self._pump(app)
@@ -1491,6 +1493,8 @@ class GuiTests(unittest.TestCase):
             self.assertEqual(plan["counts"]["conflicts"], 1)  # price conflict only
             self.assertIn("Price (SRP)", app.import_log_status.cget("text"))
             self.assertEqual(len(app.import_tree.get_children()), 6)
+            self.assertFalse(app.apply_new_var.get())
+            app.apply_new_var.set(True)
             app.target_var.set("copos-gui-price")
             res = app.apply_import()
             self._pump(app)
@@ -1544,6 +1548,35 @@ class GuiTests(unittest.TestCase):
         finally:
             app._on_close()
 
+
+    def test_gui_create_new_items_off_by_default_and_confirm_dialog(self):
+        import bridge_app
+        app = bridge_app.BridgeApp(barcode_dir=self.bdir, mapping_path=self.mapping,
+                                   store_path=self.store)
+        try:
+            self._pump(app)
+            self.assertFalse(app.apply_new_var.get())
+            app.add_import_files([self.import_file])
+            plan = app.preview_import()
+            self._pump(app)
+            self.assertIsNotNone(plan)
+            self.assertEqual(plan["counts"]["new"], 3)
+            app.apply_new_var.set(True)
+            target = "copos-gui-confirm"
+            app.target_var.set(target)
+            seen = {}
+            orig = bridge_app.messagebox.askyesno
+            bridge_app.messagebox.askyesno = lambda title, msg, **kw: (seen.update(title=title, msg=msg) or False)
+            try:
+                res = app._apply_clicked()
+            finally:
+                bridge_app.messagebox.askyesno = orig
+            self.assertIsNone(res)
+            self.assertIn("Are you sure you want to write 3 new items?", seen["msg"])
+            self.assertFalse(os.path.exists(os.path.join(self.bdir, target + ".db")))
+            self.assertIsNotNone(app.plan)
+        finally:
+            app._on_close()
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
