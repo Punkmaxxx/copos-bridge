@@ -32,11 +32,15 @@ Everything is stdlib-only Python 3.10+; runtime data is git-ignored.
 - **New layout:** `copos_bridge_qt/` (`app.py`, `export_tab.py`, `import_tab.py`,
   `amend_tab.py`, `qt_dialogs.py`, `qt_logic.py`, `qt_models.py`,
   `qt_widgets.py`, `tests/`), shared `suiteqt/` (byte-identical across the four
-  desktop repos) + `suiteqt/tests/` (framework 22, workflow UI 14, cross-app
+  desktop repos) + `suiteqt/tests/` (framework 27, workflow UI 14, cross-app
   integration 4; CoPOS scenarios skip when sibling repos are absent). Data
   modules (`translator.py`, `normalize.py`, `copos_formats.py`, `store.py`,
   `backups.py`, `copos_xlsx.py`, optional `copos_amend.py`) are untouched;
   `qt_logic.py` still resolves them through `suiteqt.upstream`.
+- **Workflow polish:** QSettings window state + last tab, drag-drop CoPOS
+  files to Import, Mapping unsaved guard, Ctrl+Tab/Ctrl+Shift+Tab/F5 tab
+  shortcuts, Help→Keyboard shortcuts/Health & diagnostics. Tests:
+  `copos_bridge_qt` 39, `suiteqt` 45.
 - **Table UX + parity fixes:** Status pill delegates, copy selection/context
   menu, toasts, uniform Interactive headings, click-to-sort on every bridge
   table (asc/desc indicator, numeric-aware, selection retained), Import
@@ -54,7 +58,7 @@ Everything is stdlib-only Python 3.10+; runtime data is git-ignored.
   copies).
 - **Tests (2026-12-24, all green):** `test_copos_bridge.py` **55/55** +
   `test_integration_copos_sim.py` **1/1** under Xvfb;
-  `copos_bridge_qt/tests` **37/37**; `suiteqt/tests` **40/40** (offscreen, temp
+  `copos_bridge_qt/tests` **39/39**; `suiteqt/tests` **45/45** (offscreen, temp
   synthetic data, no network):
   `QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s copos_bridge_qt/tests -q`
   and `… -s suiteqt/tests -q` (run with the PySide6 venv interpreter).
