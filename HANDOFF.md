@@ -37,6 +37,11 @@ Everything is stdlib-only Python 3.10+; runtime data is git-ignored.
   modules (`translator.py`, `normalize.py`, `copos_formats.py`, `store.py`,
   `backups.py`, `copos_xlsx.py`, optional `copos_amend.py`) are untouched;
   `qt_logic.py` still resolves them through `suiteqt.upstream`.
+- **GUI feature wave:** Help → Settings… (or `Ctrl+,`) opens the shared
+  `SettingsDialog` (theme light/dark/system, table font size, default aisle,
+  confirm-before-delete via `ask_yes_no`); theme applies live and the shared
+  `suiteqt` dark palette/QSS ships in this repo's byte-identical copy. Tests:
+  `copos_bridge_qt` 39, `suiteqt` 51.
 - **Workflow polish:** QSettings window state + last tab, drag-drop CoPOS
   files to Import, Mapping unsaved guard, Ctrl+Tab/Ctrl+Shift+Tab/F5 tab
   shortcuts, Help→Keyboard shortcuts/Health & diagnostics. Tests:
@@ -58,7 +63,7 @@ Everything is stdlib-only Python 3.10+; runtime data is git-ignored.
   copies).
 - **Tests (2026-12-24, all green):** `test_copos_bridge.py` **55/55** +
   `test_integration_copos_sim.py` **1/1** under Xvfb;
-  `copos_bridge_qt/tests` **39/39**; `suiteqt/tests` **45/45** (offscreen, temp
+  `copos_bridge_qt/tests` **39/39**; `suiteqt/tests` **51/51** (offscreen, temp
   synthetic data, no network):
   `QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s copos_bridge_qt/tests -q`
   and `… -s suiteqt/tests -q` (run with the PySide6 venv interpreter).
