@@ -38,9 +38,11 @@ Everything is stdlib-only Python 3.10+; runtime data is git-ignored.
   `backups.py`, `copos_xlsx.py`, optional `copos_amend.py`) are untouched;
   `qt_logic.py` still resolves them through `suiteqt.upstream`.
 - **Table UX + parity fixes:** Status pill delegates, copy selection/context
-  menu, toasts, uniform Interactive headings, and Import Reload using the
-  Import tab path (syncing Export tab). Tests: `copos_bridge_qt` 36,
-  `suiteqt` 40.
+  menu, toasts, uniform Interactive headings, click-to-sort on every bridge
+  table (asc/desc indicator, numeric-aware, selection retained), Import
+  Reload using the Import tab path (syncing Export tab), and atomic Amend
+  applied status text (no "Preview reset" flash). Tests: `copos_bridge_qt`
+  37, `suiteqt` 40.
 - **Parity:** complete three-tab desktop bridge parity (Export → CoPOS,
   Import ← CoPOS incl. XLSX, Amend CoPOS DB with backups restore/delete/prune)
   with upstream defaults preserved: `barcode_dir` sibling
@@ -52,7 +54,7 @@ Everything is stdlib-only Python 3.10+; runtime data is git-ignored.
   copies).
 - **Tests (2026-12-24, all green):** `test_copos_bridge.py` **55/55** +
   `test_integration_copos_sim.py` **1/1** under Xvfb;
-  `copos_bridge_qt/tests` **36/36**; `suiteqt/tests` **40/40** (offscreen, temp
+  `copos_bridge_qt/tests` **37/37**; `suiteqt/tests` **40/40** (offscreen, temp
   synthetic data, no network):
   `QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s copos_bridge_qt/tests -q`
   and `… -s suiteqt/tests -q` (run with the PySide6 venv interpreter).
