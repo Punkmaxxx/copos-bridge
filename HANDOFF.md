@@ -22,6 +22,40 @@ the CoPOS POS system's tab-delimited file interfaces:
 
 Everything is stdlib-only Python 3.10+; runtime data is git-ignored.
 
+## PySide6 desktop UI port-back (2026-12-24 — latest)
+
+- **`bridge_app.py` launches the PySide6 (Qt 6 Widgets) UI by default** via
+  `copos_bridge_qt.app.main()`; the Tk module stays importable
+  (`test_copos_bridge.py` imports its classes/messagebox patches unchanged) and
+  is the one-release escape hatch (`--legacy-tk`, `GROCERY_UI=tk` / `tkinter`;
+  PySide6 import failure warns and falls back to Tk).
+- **New layout:** `copos_bridge_qt/` (`app.py`, `export_tab.py`, `import_tab.py`,
+  `amend_tab.py`, `qt_dialogs.py`, `qt_logic.py`, `qt_models.py`,
+  `qt_widgets.py`, `tests/`), shared `suiteqt/` (byte-identical across the four
+  desktop repos) + `suiteqt/tests/` (framework 18, workflow UI 14, cross-app
+  integration 4; CoPOS scenarios skip when sibling repos are absent). Data
+  modules (`translator.py`, `normalize.py`, `copos_formats.py`, `store.py`,
+  `backups.py`, `copos_xlsx.py`, optional `copos_amend.py`) are untouched;
+  `qt_logic.py` still resolves them through `suiteqt.upstream`.
+- **Parity:** complete three-tab desktop bridge parity (Export → CoPOS,
+  Import ← CoPOS incl. XLSX, Amend CoPOS DB with backups restore/delete/prune)
+  with upstream defaults preserved: `barcode_dir` sibling
+  `barcode-inventory/databases` / sim-DB fallback, `copos-mapping.json`,
+  `copos-bridge.db`, sibling `copos-sim/copos-sim.db` for Amend. CLI keeps
+  `--barcode-dir`, `--mapping`/`--mapping-path`, `--store`/`--store-path` and
+  adds `--copos-db` plus optional `--data-dir` (redirects defaults under a
+  chosen writable dir for tests/demos; `main()` no longer auto-prepares demo
+  copies).
+- **Tests (2026-12-24, all green):** `test_copos_bridge.py` **55/55** +
+  `test_integration_copos_sim.py` **1/1** under Xvfb;
+  `copos_bridge_qt/tests` **34/34**; `suiteqt/tests` **36/36** (offscreen, temp
+  synthetic data, no network):
+  `QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s copos_bridge_qt/tests -q`
+  and `… -s suiteqt/tests -q` (run with the PySide6 venv interpreter).
+- **Remaining / next:** field sign-off then retire Tk escape hatch/modules;
+  Linux `.deb` PySide6 runtime + data-root split; Windows PyInstaller onedir +
+  per-user Inno Setup on Windows CI. Web behavior unchanged.
+
 ## Current snapshot (2026-12-22 — authoritative)
 
 - **Amend CoPOS DB (2026-12-22):** New desktop tab **Amend CoPOS DB** (`copos_amend.py` + `bridge_app.py`) and web tab **Amend CoPOS DB** (`spoilage-tracker/web/public/co-pos/lib/amend.js`, `src/copos_amend.js`, new `public/co-pos/bridge/` panel) permanently update a CoPOS database's `items` from CoPOS export files so it can be the running source of truth for new pricing/product movement. Supported kinds: CoPOS 4.1 `.xlsx` / `ITEMS###.TXT` item snapshots (all fields; blank cells never wipe existing values), `IPTMP###.TXT` pricing (unit_cost/unit_srp/qty_case/case_cost/case_retail), 18-col movement report (`sales_6mo`, `date_last_sold`, `date_added`), and `SA######.TXT` sale files (`sale_price`, `sale_cost`, `sale_starts`, `sale_ends`). Field groups: product / pricing / movement / stock (stock off by default); allow-new-items off by default; matching via GTIN/PLU/alt-code variants. Preview shows update / unchanged / new / not-found counts and old → new field changes. Nothing writes until ack checkbox + explicit confirmation. **Automatic backups:** desktop `apply_copos_amend` creates a `BackupLedger` `amend-copos` snapshot before writes and reuses existing **Backups…** Restore (kind `amend-copos`); web creates a cloud backup in `copos-tracker-db` (`copos_amend_backups` + `copos_amend_backup_rows`, migration `0018_copos_amend_backups.sql`, applied to `COPOS_DB` only), lists backups in the tab, and admins can Restore (overwrites affected rows/deletes created rows, creates a `pre-restore` safety backup first). Web apply is chunked (500 rows) with preview/backup/apply/finalize/restore endpoints; optimistic `rev` expected checks reject concurrent changes with 409 and keep backup. Verify logic lives in `tests/copos-amend.test.mjs` (4 tests) + desktop `TestCoposAmend`/`TestAmendGui`; production Worker **`61fd5fcd-2d04-4615-aedd-388847b3041c`**, shell **`spoiled-rotten-shell-v49`**.
