@@ -24,6 +24,10 @@ Everything is stdlib-only Python 3.10+; runtime data is git-ignored.
 
 ## PySide6 desktop UI port-back (2026-12-24 — latest)
 
+- **Compact non-bold buttons (2026-12-24):** shared `suiteqt/theme.py` button
+  typography now uses `0.84×` base font, weight 400 (primary 500), 4×9px
+  padding; labels no longer clip in dialogs/toolbars. Tests unchanged (Qt 40,
+  suiteqt 54, Tk+integration 56).
 - **`bridge_app.py` launches the PySide6 (Qt 6 Widgets) UI by default** via
   `copos_bridge_qt.app.main()`; the Tk module stays importable
   (`test_copos_bridge.py` imports its classes/messagebox patches unchanged) and
@@ -32,7 +36,7 @@ Everything is stdlib-only Python 3.10+; runtime data is git-ignored.
 - **New layout:** `copos_bridge_qt/` (`app.py`, `export_tab.py`, `import_tab.py`,
   `amend_tab.py`, `qt_dialogs.py`, `qt_logic.py`, `qt_models.py`,
   `qt_widgets.py`, `tests/`), shared `suiteqt/` (byte-identical across the four
-  desktop repos) + `suiteqt/tests/` (framework 27, workflow UI 14, cross-app
+  desktop repos) + `suiteqt/tests/` (framework 36, workflow UI 14, cross-app
   integration 4; CoPOS scenarios skip when sibling repos are absent). Data
   modules (`translator.py`, `normalize.py`, `copos_formats.py`, `store.py`,
   `backups.py`, `copos_xlsx.py`, optional `copos_amend.py`) are untouched;
