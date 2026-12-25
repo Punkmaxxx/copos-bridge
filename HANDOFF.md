@@ -44,7 +44,7 @@ Everything is stdlib-only Python 3.10+; runtime data is git-ignored.
   activity log collapses via **Hide log / Show log** (persisted
   `ui/copos_bridge/log_collapsed`); the Amend warning banner uses the shared
   theme-aware `warning_*` colors and `warnText`/`amendWarn` QSS instead of
-  hardcoded light colors. Tests: `copos_bridge_qt` 40, `suiteqt` 53.
+  hardcoded light colors. Tests: `copos_bridge_qt` **40**, `suiteqt` **54**.
 - **Workflow polish:** QSettings window state + last tab, drag-drop CoPOS
   files to Import, Mapping unsaved guard, Ctrl+Tab/Ctrl+Shift+Tab/F5 tab
   shortcuts, Help→Keyboard shortcuts/Health & diagnostics. Tests:
@@ -66,7 +66,7 @@ Everything is stdlib-only Python 3.10+; runtime data is git-ignored.
   copies).
 - **Tests (2026-12-24, all green):** `test_copos_bridge.py` **55/55** +
   `test_integration_copos_sim.py` **1/1** under Xvfb;
-  `copos_bridge_qt/tests` **40/40**; `suiteqt/tests` **53/53** (offscreen, temp
+  `copos_bridge_qt/tests` **40/40**; `suiteqt/tests` **54/54** (offscreen, temp
   synthetic data, no network):
   `QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s copos_bridge_qt/tests -q`
   and `… -s suiteqt/tests -q` (run with the PySide6 venv interpreter).
