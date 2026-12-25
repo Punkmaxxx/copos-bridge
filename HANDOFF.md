@@ -24,6 +24,7 @@ Everything is stdlib-only Python 3.10+; runtime data is git-ignored.
 
 ## PySide6 desktop UI port-back (2026-12-24 — latest)
 
+- **PLU suffix cross-check for zero-padded UPCs (2026-12-24):** `normalize.py` adds `is_zero_padded_plu`, `plu_crosscheck_candidates`, `plu_crosscheck_plu_keys` (5+ leading zeros → last 3–6 digit PLU codes + `.PLU` forms). `translator.lookup_copos_items` and `copos_amend` use them as fallback candidates (`match_method: "plu_suffix"`); `build_import_plan` cross-matches incomplete/not-found padded local rows only and skips ambiguous collisions; web `/api/copos/bridge/lookup`, bulk plan and amend mirror the same rules. Verified real examples `000000050128 → 50128 POTATO SALAD`, `000000050111 → 50111 TURKEY & BRIE SANDWICH`; tests now bridge **58/58 + integration 1 = 59**, web **122/122**, `copos-sim` **43/43**.
 - **Modern-minimal Graphite + Teal UI refresh (2026-12-24):** shared
   `suiteqt` palette/QSS now uses neutral graphite surfaces, a restrained teal
   accent, flat 1px cards/8px radii, 6px controls, regular-weight button text,
@@ -75,7 +76,7 @@ Everything is stdlib-only Python 3.10+; runtime data is git-ignored.
   adds `--copos-db` plus optional `--data-dir` (redirects defaults under a
   chosen writable dir for tests/demos; `main()` no longer auto-prepares demo
   copies).
-- **Tests (2026-12-24, all green):** `test_copos_bridge.py` **55/55** +
+- **Tests (2026-12-24, all green):** `test_copos_bridge.py` **58/58** + integration **1** = **59** (clean under `-W error::ResourceWarning`).
   `test_integration_copos_sim.py` **1/1** under Xvfb;
   `copos_bridge_qt/tests` **40/40**; `suiteqt/tests` **54/54** (offscreen, temp
   synthetic data, no network):
