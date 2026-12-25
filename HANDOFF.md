@@ -24,6 +24,13 @@ Everything is stdlib-only Python 3.10+; runtime data is git-ignored.
 
 ## PySide6 desktop UI port-back (2026-12-24 — latest)
 
+- **Modern-minimal Graphite + Teal UI refresh (2026-12-24):** shared
+  `suiteqt` palette/QSS now uses neutral graphite surfaces, a restrained teal
+  accent, flat 1px cards/8px radii, 6px controls, regular-weight button text,
+  compact combobox styling and a native-titlebar color-scheme hint; dialog
+  `button_row` wraps via `FlowLayout`. Legacy Tk bridge palette moved to the
+  same Graphite + Teal light tokens. Qt tests **40/40** and Tk+integration
+  **56/56** remain green.
 - **Compact non-bold buttons (2026-12-24):** shared `suiteqt/theme.py` button
   typography now uses `0.84×` base font, weight 400 (primary 500), 4×9px
   padding; labels no longer clip in dialogs/toolbars. Tests unchanged (Qt 40,
