@@ -153,7 +153,7 @@ A cloud sibling lives in `spoilage-tracker/web` at
 
 ## Web parity wave (2026-12-28 — latest)
 
-- **Labels/controls aligned with desktop:** web **Preview import**, **Apply daily movement**, **Generate CoPOS files…**, **Save ZIP…**, **Create new items** (unchecked by default; ticking it prompts the new-item count confirmation before Apply), **Overwrite existing fields**, **Databases to match/update (import scope)**, **Target database for new items**, **Auto-map new**, and **Edit selected mapping…** (inline mapping cells remain editable). Worker **`18c924b1-1cf8-4539-8c6e-a41822248736`**, shell **`spoiled-rotten-shell-v70`**; web tests **155/155**; live labels verified.
+- **Labels/controls aligned with desktop:** web **Preview import**, **Apply daily movement**, **Generate CoPOS files…**, **Save ZIP…**, **Create new items** (unchecked by default; ticking it prompts the new-item count confirmation before Apply), **Overwrite existing fields**, **Databases to match/update (import scope)**, **Target database for new items**, **Auto-map new**, and **Edit selected mapping…** (inline mapping cells remain editable). Worker **`10be5344-820d-4e05-87ce-04f721add868`**, shell **`spoiled-rotten-shell-v71`**; web tests **155/155**; live labels verified.
 
 ## Features
 
