@@ -22,6 +22,12 @@ the CoPOS POS system's tab-delimited file interfaces:
 
 Everything is stdlib-only Python 3.10+; runtime data is git-ignored.
 
+## Spoilage expiry days → CoPOS `Default # Expiration Days` (2026-12-31 — latest)
+
+- **Export mapping:** `translator.load_spoilage_expiry_days(barcode_dir)` finds the Spoilage Tracker store via `$SPOILAGE_STORE`, a sibling `spoilage.db`, or `<sandbox>/spoilage-tracker/spoilage.db`, and reads per-UPC delivery lots (`expiration_date - recorded_at`, excluding `entry_mode='spoilage'` informational markers and deleted rows). `load_local_catalog` attaches `expiry_days` per canonical product key; `build_export_rows` uses it for `Default # Expiration Days` and falls back to the mapping's `default_expiry_days` (usually blank) when there is no lot. Same fallback in web `buildCoposExport` using `expiry_days` attached by `loadBridgeCatalog`.
+- **Web catalog:** `copos_bridge.js::loadBridgeCatalog` runs a guarded D1 aggregate over `expirations` and attaches `expiry_days` to each product; if the table/column is absent it silently falls back to the blank mapping default. This is the first planned spoilage → CoPOS data feed: product shelf-life is carried into the 74-column item template instead of being lost.
+- **Tests:** copos-bridge **74/74** (new `SpoilageExpiryExportTests` 2 tests); web **173/173** (new `copos-fidelity.test.mjs` buildCoposExport expiry test + `copos-lookup.test.mjs` catalog endpoint expiry test). Shell **`spoiled-rotten-shell-v83`**; no D1 migration, no production data written. The simulator **3.21 Daily Sales Movement export** (local + web) now emits the bridge's 43-column `parse_daily_movement_report` layout so the daily shelf-first / spoilage-aware deduction can be tested end to end.
+
 ## Unknown-product dialog + granular per-user permissions (2026-12-30 — latest)
 
 - **Unknown-product scan dialog (web + local):** scanning any UPC absent from the reference databases now opens a dialog with **"This product isn't in the database, please add this item with the Barcode Inventory App. Make sure you're in the right aisle/database when adding new items."** and two buttons: **Open Barcode Inventory** and **Cancel**. Web goes to `/inventory/?add=<UPC>` (inventory deep-link opens Add product prefilled); local Qt/Tk use new `inventory_link.py` to launch sibling `barcode-inventory/scanner_app.py --add-upc <UPC>`. The open button is disabled with a note when the account lacks `canCreateProducts`; Cancel closes and returns to scan. Applies to every scan mode; 404 only.
