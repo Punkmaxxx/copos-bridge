@@ -2097,6 +2097,7 @@ class DailyMovementTests(unittest.TestCase):
         ]
         fmt.write_table_file(mov_path, fmt.MOVEMENT_COLUMNS, rows)
         app = bridge_app.BridgeApp(barcode_dir=self.bdir,
+                                   mapping_path=os.path.join(self.tmp, "mapping-extra.json"),
                                    store_path=os.path.join(self.tmp, "legacy-bridge.db"))
         try:
             app.update()
@@ -2260,7 +2261,9 @@ class TestDailyMovementGui(unittest.TestCase):
     def test_tk_daily_movement_preview_and_apply(self):
         import bridge_app
         from bridge_app import BridgeApp
-        app = BridgeApp(barcode_dir=self.bdir, store_path=os.path.join(self.tmp, "bridge.db"))
+        app = BridgeApp(barcode_dir=self.bdir,
+                        mapping_path=os.path.join(self.tmp, "mapping-extra.json"),
+                        store_path=os.path.join(self.tmp, "bridge.db"))
         shown = []
         old_yes, old_info, old_err = (bridge_app.messagebox.askyesno,
                                       bridge_app.messagebox.showinfo,
@@ -3263,7 +3266,9 @@ class TestBackupsGui(unittest.TestCase):
 
     def test_backups_dialog_lists_and_restores(self):
         from bridge_app import BridgeApp
-        app = BridgeApp(barcode_dir=self.bdir, store_path=os.path.join(self.tmp, "s.db"))
+        app = BridgeApp(barcode_dir=self.bdir,
+                        mapping_path=os.path.join(self.tmp, "mapping-extra.json"),
+                        store_path=os.path.join(self.tmp, "s.db"))
         try:
             app.update()
             dlg = app.show_backups_dialog()
@@ -3298,6 +3303,7 @@ class TestAmendGui(unittest.TestCase):
         import bridge_app
         from bridge_app import BridgeApp
         app = BridgeApp(barcode_dir=os.path.join(self.tmp, "databases"),
+                        mapping_path=os.path.join(self.tmp, "mapping-extra.json"),
                         store_path=os.path.join(self.tmp, "bridge.db"))
         shown = []
         old_yes, old_info, old_err = (bridge_app.messagebox.askyesno,
@@ -3585,6 +3591,7 @@ class DailyCloseSellByTests(unittest.TestCase):
         conn.commit(); conn.close()
         app = BridgeApp(
             barcode_dir=self.bdir,
+            mapping_path=os.path.join(self.tmp, "mapping-gui-cp.json"),
             store_path=os.path.join(self.tmp, "bridge-gui-cp.db"),
             copos_db=self.sim)
         try:
@@ -3635,6 +3642,7 @@ class DailyCloseSellByTests(unittest.TestCase):
         from bridge_app import BridgeApp
         app = BridgeApp(
             barcode_dir=self.bdir,
+            mapping_path=os.path.join(self.tmp, "mapping-gui-dc.json"),
             store_path=os.path.join(self.tmp, "bridge-gui.db"),
             copos_db=self.sim)
         try:
