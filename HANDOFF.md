@@ -1,5 +1,8 @@
 # CoPOS Bridge — HANDOFF
 
+**Architecture invariant (user-confirmed 2026-12-31):** CoPOS has **no working inventory** — it only supplies sales and spoilage movement (plus item/price master data). Barcode Inventory is the source of truth for real-world counts; Spoilage Tracker mirrors shelf/back lots. Never treat CoPOS `qty_on_hand`/`copos_counts` as authoritative stock; count snapshots/files are reference checks, `Export INYYYYMM.TXT` pushes BI counts to CoPOS, and the CoPOS item-import Qty (QOH) field defaults off in every UI.
+
+
 Architecture, decisions, pitfalls, verification status, and next steps.
 
 ## What this repo is
@@ -30,7 +33,7 @@ Everything is stdlib-only Python 3.10+; runtime data is git-ignored.
 - **Price sync / drift audit (`price_sync.py`)**: `load_copos_price_items()` reads `items`/`copos_items` price+sale fields read-only; `score_price_sync()`/`build_price_sync()` match via exact/alt/PLU alias keys and compare inventory SRP/Cost with CoPOS `unit_srp`/`unit_cost`, tolerance, margin, missing-price flags, local-only/CoPOS-only counts, sale window state (`active`/`expired`/`upcoming`) and member sale. Rows include direction capabilities (`can_push_local`, `can_pull_copos`), deltas and suggested action. `price_push_text()` writes `IPTMP001.TXT` (8.1 pricing format) for mismatch rows; `apply_price_sync_to_inventory()` pulls CoPOS SRP/Cost into local modern product rows (legacy lowest/highest fallback) with a BackupLedger snapshot and audit log.
 - **CLI:** `count-reconcile [files...] [--month YYYYMM] [--copos-db PATH] [--spoilage-db PATH] [--db-scope ...] [--reason CODE|--reason-map JSON] [--apply] [--json]`; `export-counts [--month] [--out DIR|FILE] [--db-scope ...]`; `price-sync [--copos-db PATH] [--today YYYY-MM-DD] [--tolerance] [--limit] [--out DIR] [--direction local_to_copos|copos_to_local] [--fields srp,cost --apply] [--json]`. Output is human-readable text or JSON; applies require explicit reasons for count variances.
 - **Desktop Qt + Tk parity:** Qt and legacy Tk now have **Counts** and **Price Sync** tabs after Sell-By Risk. Counts tab: simulator/spoilage DB paths, month, Load CoPOS counts, Import INYYYYMM file, Reconcile staged, per-variance Reason selection (Qt combo per row; Tk reason combobox + set selected/all), Apply reconciled counts, Export INYYYYMM, summary/status + reconciliation table. Price Sync tab: CoPOS DB path, Refresh price audit, Pull CoPOS → inventory, Export IPTMP001, summary/status + drift table. Both use the shared Export/Import DB scope.
-- **Tests:** copos-bridge **82/82** (9 skipped; new tests in `DailyCloseSellByTests`: count stage/export/reasons/apply/ST parity; price audit/export/pull; Tk GUI count+price tabs under Xvfb) + integration 1/1; copos-bridge Qt **46/46** (new `CountPriceTabTests`: count tab reasons/apply/spoilage/export; price tab audit/pull/export). Web mirror: `counts_reconcile.js` + `price_sync.js` pure + `src/count_reconcile.js`/`src/price_sync.js`; web tests **183/183**.
+- **Tests:** copos-bridge **82/82** (9 skipped; new tests in `DailyCloseSellByTests`: count stage/export/reasons/apply/ST parity; price audit/export/pull; Tk GUI count+price tabs under Xvfb) + integration 1/1; copos-bridge Qt **46/46** (new `CountPriceTabTests`: count tab reasons/apply/spoilage/export; price tab audit/pull/export). Web mirror: `counts_reconcile.js` + `price_sync.js` pure + `src/count_reconcile.js`/`src/price_sync.js`; web tests **184/184**.
 
 ## Daily Close + Sell-By Risk (2026-12-31 — latest)
 
