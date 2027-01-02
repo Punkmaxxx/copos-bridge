@@ -4341,6 +4341,30 @@ class DailyCloseSellByTests(unittest.TestCase):
         self.assertEqual(rows["222222222222"]["action"], "Out of stock — reorder")
         self.assertEqual(result["summary"]["risk_counts"]["critical"], 1)
         self.assertEqual(result["summary"]["expired_items"], 1)
+        # Raw spoilage rows (markers/deleted skipped, quantity - thrown_away,
+        # quantity=None + remaining) must score identically to normalized rows.
+        raw_spoilage = [
+            {"upc": "000000506670", "expiration_date": "2026-12-29",
+             "quantity": 13, "thrown_away": 3, "location": "Shelves",
+             "entry_mode": "delivery"},
+            {"upc": "000000506670", "expiration_date": "2026-12-01",
+             "quantity": 4, "thrown_away": 0, "location": "shelf",
+             "entry_mode": "delivery", "deleted": 1},
+            {"upc": "111111111111", "expiration_date": "2026-12-01",
+             "quantity": 5, "thrown_away": 0, "location": "shelf",
+             "entry_mode": "spoilAge"},
+            {"upc": "111111111111", "expiration_date": "2026-12-10",
+             "quantity": None, "remaining": 5, "location": "shelf"},
+        ]
+        raw_result = sbr.score_sell_by_risk(
+            products, copos, raw_spoilage, today="2026-12-19", window_days=14, limit=100)
+        self.assertEqual(raw_result, result)
+        raw_rows = {r["upc"]: r for r in raw_result["rows"]}
+        self.assertEqual(raw_rows["000000506670"]["earliest_expiry"], "2026-12-29")
+        self.assertEqual(raw_rows["000000506670"]["spoilage_remaining"], 10)
+        self.assertEqual(raw_rows["111111111111"]["earliest_expiry"], "2026-12-10")
+        self.assertEqual(raw_rows["111111111111"]["spoilage_remaining"], 5)
+        self.assertEqual(raw_rows["111111111111"]["days_left"], -9)
 
     def test_analytics_model_cli_exports_and_filters(self):
         import analytics as an
